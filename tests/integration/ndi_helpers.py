@@ -67,6 +67,21 @@ def _find_source(name: str, timeout: float):
     raise TimeoutError(f"NDI source {name!r} not found within {timeout}s")
 
 
+_finder = None
+_finder_lock = threading.Lock()
+
+
+def shared_finder() -> Finder:
+    """The one Finder that receivers look sources up in, opened on first use
+    and kept for the life of the process"""
+    global _finder
+    with _finder_lock:
+        if _finder is None:
+            _finder = Finder()
+            _finder.open()
+        return _finder
+
+
 class SourceWatcher:
     """Watches one source on the network: opened once the source is there,
     so that it can say when it has gone.
@@ -251,16 +266,19 @@ class TestReceiver:
         """Find the source and connect. With `wait_for_video` False it returns
         once connected, for a stream that has no picture (audio only)."""
         deadline = time.time() + timeout
-        self._finder = Finder()
-        self._finder.open()
+        # The finder of the process, not one made and closed for each receiver:
+        # on Windows, making and closing them between tests crashed the process
+        # now and then, in NDI's own code, about one full run in ten
+        finder = shared_finder()
         source = None
         while source is None and time.time() < deadline:
-            self._finder.wait_for_sources(0.5)
-            for candidate in self._finder:
+            for candidate in finder:
                 # One the finder is still learning about is not valid yet
                 if candidate.valid and self._name in (candidate.name, candidate.stream_name):
                     source = candidate
                     break
+            else:
+                finder.wait_for_sources(0.5)
         if source is None:
             raise TimeoutError(f"NDI source {self._name!r} not found within {timeout}s")
         self._receiver = Receiver(color_format=RecvColorFormat.BGRX_BGRA, bandwidth=RecvBandwidth.highest)
@@ -285,9 +303,7 @@ class TestReceiver:
         if self._receiver is not None:
             self._receiver.disconnect()
             self._receiver = None
-        if self._finder is not None:
-            self._finder.close()
-            self._finder = None
+        self._source = None
 
     def __enter__(self):
         return self

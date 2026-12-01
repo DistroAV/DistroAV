@@ -48,14 +48,31 @@ of the build.
 ```powershell
 cmake --preset windows-x64
 cmake --build build_x64 --config RelWithDebInfo
-robocopy "C:\Program Files\obs-studio" C:\obs-test /E
-$env:DISTROAV_OBS_BINARY = "C:\obs-test\bin\64bit\obs64.exe"
 scripts\run-integration-tests.ps1
 ```
 
-The suite makes the OBS it runs portable and keeps its profile in that folder,
-so it has to be a copy, not the OBS you use.
-It puts the plugin you built into that copy.
+With no `DISTROAV_OBS_BINARY` set, the first run downloads the latest OBS Studio
+release from GitHub (`OBS-Studio-<version>-Windows-x64.zip`, about 225 MiB),
+checks it against the SHA-256 GitHub states for it, and unpacks it into
+`%USERPROFILE%\.distroav-it\obs-<version>`.
+That is a portable OBS of the suite's own, with no plugins but OBS's, so
+nothing else you have installed (obs-ptz, say) is loaded into it, and your own
+OBS and its profile are never touched.
+When a newer release comes out the next run downloads it too, and the older
+one is left where it is: delete it if you want the space back.
+The first time a downloaded OBS starts, Windows may ask whether to allow it
+through the firewall.
+Answer it: the run times out waiting for OBS until you do (30 seconds, as set
+by `DISTROAV_OBS_START_TIMEOUT`), and an OBS left running by that run has to
+be stopped before the next.
+With no network the newest one already there is used, and the run says so.
+To use a different OBS, say an older one to find where a change in OBS itself
+broke something, set `DISTROAV_OBS_VERSION` to its tag (`32.2.2`), or
+`DISTROAV_OBS_BINARY` to an `obs64.exe`.
+The suite makes any OBS it runs portable and keeps its profile in its folder,
+so one you name has to be a copy (`robocopy "C:\Program Files\obs-studio"
+C:\obs-test /E`), not the OBS you use.
+It puts the plugin you built into that OBS.
 If the NDI runtime is not installed, set `NDI_RUNTIME_DIR_V6` to a folder with
 `Processing.NDI.Lib.x64.dll`.
 
@@ -64,6 +81,22 @@ network.
 A run takes a couple of minutes, and OBS windows come and go while it does.
 Arguments after the script go to pytest: `-k smoke` runs part of it, `-v` lists
 each test.
+
+### Output and logs
+
+Without `-v` the run prints a dot per test and a summary.
+With `-v` it lists each test with its result, and, for a failure, the
+traceback and what the test printed.
+That is the output to keep: on Windows, `scripts\run-integration-tests.ps1 -v |
+Tee-Object $env:TEMP\it-run.txt` shows it and saves it.
+`--log-file` only records Python logging at warning level or above, which the
+suite does not write, so it stays empty.
+
+What OBS and the plugin did is in OBS's own log, one file for each time the
+suite starts OBS (it restarts it in some tests), in `config\obs-studio\logs`
+in the OBS folder (`%USERPROFILE%\.distroav-it\obs-<version>` on Windows), and
+what OBS printed is in `obs.log` in the run's temporary folder
+(`pytest-current\world0` under `pytest-of-<user>` in the temporary folder).
 
 Your own OBS profile is not read or changed: the suite runs OBS on a profile of
 its own.
@@ -76,8 +109,42 @@ If it does not pass:
 - A test of behavior an older DistroAV does not have fails.
   Persistence over obs-websocket needs a DistroAV with #1472, for example.
   That is a finding, not a fault of the suite.
-- "OBS left running by an earlier run": quit the OBS the message names, or set
-  `DISTROAV_ALLOW_STRAYS=1`.
+- "OBS left running by an earlier run": stop the OBS the message names, with
+  the command it gives, or set `DISTROAV_ALLOW_STRAYS=1`.
+
+### Which build is tested
+
+The suite does not build the plugin; you do, as above, and it takes the
+newest build in a `build_*/rundir/<config>` folder of the checkout:
+`RelWithDebInfo` before `Release`, and never `Debug`, which imports debug
+runtimes (`MSVCP140D.dll`, `Qt6Cored.dll`, ...) that a release OBS does not
+have.
+Before it starts OBS it checks that the build:
+
+- is not older than the sources it is made from (`src/`, `data/locale/`,
+  `CMakeLists.txt`, `buildspec.json`).
+  If it is, the run stops and says to rebuild: it never builds for you.
+  A checkout that touched a source without changing it can look stale; set
+  `DISTROAV_ALLOW_STALE=1` to run anyway.
+- on Windows, can load into the OBS it is given: its imports are read, and a
+  debug runtime, or a Qt or OBS library the OBS folder lacks, is named.
+  Windows itself only says "the specified module could not be found" (126).
+  Set `DISTROAV_SKIP_PREFLIGHT=1` to try it anyway.
+
+The plugin is copied into OBS under a temporary name and renamed, along with
+its `.pdb` where there is one, and the copy is compared to the build byte for
+byte.
+The top of the report says what is under test (the file, its SHA-256, when and
+how it was built, the commit), and the end says the version the plugin and OBS
+state in OBS's own log, once OBS has loaded it.
+A plugin OBS skipped, or could not load, stops the run.
+
+To test another build, such as a release to compare with (run it, then run
+your build, and compare the two results), set `DISTROAV_PLUGIN_DIR` to a
+folder with `distroav.dll` (`distroav.so`) and `distroav/locale`
+(`DISTROAV_PLUGIN_BUNDLE` to a `distroav.plugin` on macOS).
+A build you name is tested as it is, and not checked against the sources.
+The suite does not compare the two runs itself.
 
 ### Testing the installed DistroAV instead
 
@@ -112,9 +179,14 @@ folder) and installs `requirements.txt` into it.
 
 | Variable | Meaning |
 |---|---|
-| `DISTROAV_OBS_BINARY` | The OBS to run. Default: the `obs` on the `PATH`, or on macOS the newest release in `/Applications` (not a release candidate). |
+| `DISTROAV_OBS_BINARY` | The OBS to run. Default: on Windows the latest release from GitHub, downloaded and kept (see above); on Linux the `obs` on the `PATH`; on macOS the newest release in `/Applications` (not a release candidate). |
+| `DISTROAV_OBS_VERSION` | Windows: the OBS release (a GitHub tag, like `33.0.3`) to download and run instead of the latest. |
+| `DISTROAV_IT_CACHE` | Windows: where downloaded OBSes are kept. Default `%USERPROFILE%\.distroav-it`, not under `%LOCALAPPDATA%`, which Python from the Microsoft Store redirects to a folder of its own. |
+| `GITHUB_TOKEN` | Windows: sent when asking GitHub for the release, if the unauthenticated limit has been hit. |
 | `DISTROAV_INSTALLED_PLUGIN` | Set to test the DistroAV that is installed, not a build. |
-| `DISTROAV_PLUGIN_DIR` | Linux: the folder holding `distroav.so` and `distroav/locale`. Default: a `build_*/rundir/<config>` of this checkout. |
+| `DISTROAV_PLUGIN_DIR` | Windows and Linux: the folder holding `distroav.dll` or `distroav.so`, and `distroav/locale`. Default: the best `build_*/rundir/<config>` of this checkout (never `Debug`). |
+| `DISTROAV_ALLOW_STALE` | Set to test a build older than the sources of the checkout. |
+| `DISTROAV_SKIP_PREFLIGHT` | Windows: set to start OBS although the plugin's imports say it cannot load. |
 | `NDI_RUNTIME_DIR_V6` | Windows: the folder holding `Processing.NDI.Lib.x64.dll`, if the NDI runtime is not installed (cyndilib ships one, in its `wrapper\bin`). |
 | `DISTROAV_PLUGIN_BUNDLE` | macOS: the `distroav.plugin` to test. Default: a `build_*/rundir/<config>/distroav.plugin` of this checkout. |
 | `DISTROAV_IT_VENV` | Where the virtualenv lives. |
@@ -224,8 +296,38 @@ active fails the run.
 An OBS left running by an earlier run still holds the ports and NDI names the
 tests expect.
 The tests then fail only some of the time, in ways that look like nothing.
-So the session refuses to start while there is one, and lists them to stop.
+So the session refuses to start while there is one, and lists them with the
+command that stops them (`kill` on Linux and macOS, `taskkill` on Windows).
 It also says if the run itself left one behind.
+An OBS is the suite's if it is called `obs*` and has the suite's marker in its
+command line (the websocket password starts `distroav-it-`), so your own OBS is
+never listed.
+A run that is interrupted, or times out waiting for OBS (while Windows asks
+about the firewall, say), is the usual way to leave one.
+
+## One run at a time
+
+On Windows a run keeps a lock file, `distroav-it.lock`, in the OBS folder it
+uses, as each run puts the profile of the last aside and makes a new one: two
+started together would take each other's.
+A second run in that folder stops, and names the process that has it.
+A lock left by a run that died is taken over.
+To run two at once, give each its own OBS (`DISTROAV_OBS_BINARY`, or a
+`DISTROAV_IT_CACHE` each).
+Another test suite for another plugin (obs-ptz's, say) should have an OBS folder
+of its own too, and not this one's.
+
+If OBS's folder has plugins in it besides DistroAV, the end of the run says so,
+as they load into the run and may change what it tests.
+That is said only of OBS 33 and later, whose own plugins are not in that folder.
+
+## The virtualenv
+
+The scripts keep the virtualenv in `$DISTROAV_IT_VENV`, by default
+`distroav-integration-venv` in the temporary folder.
+One that is broken (a `python` and no `pip`, as when it was made and cut short)
+is made again, with a warning, and one whose requirements will not install is
+used if what it has already imports.
 
 ## Platforms
 

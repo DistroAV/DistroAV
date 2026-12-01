@@ -13,7 +13,8 @@ def test_receiver_sees_what_sender_sends():
         tx.set_color((255, 0, 0))
         rx.connect()
         assert rx.dimensions() == (320, 180)
-        r, g, b = rx.mean_color()
+        # Polled: the sender starts black, so the first frame in can still be black
+        r, g, b = rx.wait_for_color(lambda c: c[0] > 200 and c[1] < 50 and c[2] < 50)
         assert r > 200 and g < 50 and b < 50
 
 

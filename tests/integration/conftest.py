@@ -12,8 +12,13 @@ changes between versions.
 
 The plugin is looked for in $DISTROAV_PLUGIN_DIR, or in a build_*/rundir
 folder of this checkout: a folder that holds distroav.so and
-distroav/locale, which is what the CMake build leaves there. OBS is
-$DISTROAV_OBS_BINARY, or the obs on the PATH.
+distroav/locale, which is what the CMake build leaves there. Of those, a
+RelWithDebInfo build is taken before a Release one, and a Debug one never is;
+and one older than the sources of the checkout stops the run, rather than
+test what is no longer there (plugin_build.py). OBS is $DISTROAV_OBS_BINARY,
+or the obs on the PATH; on Windows, with no $DISTROAV_OBS_BINARY, it is the
+latest release on GitHub, downloaded once into a cache of the suite's own
+(obs_provision.py).
 
 On macOS the plugin is a bundle: $DISTROAV_PLUGIN_BUNDLE, or a
 build_*/rundir/<config>/distroav.plugin of this checkout, and OBS is
@@ -21,6 +26,7 @@ $DISTROAV_OBS_BINARY, or the newest release in /Applications.
 """
 
 import base64
+import json
 import os
 import platform
 import shutil
@@ -37,7 +43,12 @@ from pathlib import Path
 
 import pytest
 from obsws import EVENT_INPUT_VOLUME_METERS, Client, ObsWebSocketError, connect_when_ready
+from obs_provision import ProvisionError, provision
 from PIL import Image, ImageStat
+from plugin_build import (PluginBuildError, choose_build, copy_replace, describe_build, find_builds, foreign_plugins,
+                          obs_log_version, plugin_load_problem, plugin_log_version, preflight, stale_reason,
+                          verify_installed)
+from run_lock import RunLocked, acquire, release
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 
@@ -59,10 +70,57 @@ OBS_NOT_READY = 207
 NDI_OUTPUTS = {"NDI Main Output", "NDI Preview Output"}
 
 
+# What Windows is asked for each program called obs*: no ps there, and tasklist
+# does not give the command line, which is where the marker is
+_WINDOWS_PS = ("Get-CimInstance Win32_Process | Where-Object { $_.Name -like 'obs*' -and $_.CommandLine } | "
+               "ForEach-Object { [pscustomobject]@{ pid = $_.ProcessId; ppid = $_.ParentProcessId; "
+               "seconds = [int]((Get-Date) - $_.CreationDate).TotalSeconds; command = $_.CommandLine } } | "
+               "ConvertTo-Json -Compress")
+
+
+def format_elapsed(seconds: int) -> str:
+    """How long as ps writes it: [[hh:]mm:]ss"""
+    hours, rest = divmod(int(seconds), 3600)
+    minutes, secs = divmod(rest, 60)
+    return f"{hours}:{minutes:02d}:{secs:02d}" if hours else f"{minutes:02d}:{secs:02d}"
+
+
+def parse_windows_obs_processes(output: str, own_pid=None):
+    """(pid, parent pid, how long it has run, command) of each of the programs
+    in PowerShell's JSON that was started by this suite, which is told by the
+    marker in its command line. Empty output is no program at all, one is an
+    object, not a list of one."""
+    if not output.strip():
+        return []
+    rows = json.loads(output)
+    if isinstance(rows, dict):
+        rows = [rows]
+    return [(int(r["pid"]), int(r["ppid"]), format_elapsed(r["seconds"]), r["command"]) for r in rows
+            if STRAY_MARKER in r["command"] and int(r["pid"]) != own_pid]
+
+
+def windows_obs_processes():
+    try:
+        out = subprocess.run(["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", _WINDOWS_PS],
+                             capture_output=True, text=True, check=True, timeout=60).stdout
+        return parse_windows_obs_processes(out, own_pid=os.getpid())
+    except (OSError, subprocess.SubprocessError, ValueError, KeyError):
+        return None
+
+
+def stop_command(pids) -> str:
+    """What the user types to end them"""
+    if IS_WIN:
+        return "taskkill " + " ".join(f"/PID {pid}" for pid in pids) + " /T /F"
+    return "kill " + " ".join(str(pid) for pid in pids)
+
+
 def obs_processes():
     """(pid, parent pid, how long it has run, command) of each OBS this suite
-    started on this computer, whoever ran it. None where there is no ps to
+    started on this computer, whoever ran it. None where there is nothing to
     ask."""
+    if IS_WIN:
+        return windows_obs_processes()
     try:
         out = subprocess.run(["ps", "-eo", "pid=,ppid=,etime=,command="], capture_output=True, text=True,
                              check=True).stdout
@@ -97,7 +155,7 @@ def pytest_sessionstart(session):
     lines = "\n".join(f"  {pid} (parent {ppid}, running {etime}): {command[:100]}"
                       for pid, ppid, etime, command in found)
     message = (f"{len(found)} OBS left running by an earlier run:\n{lines}\n"
-               "Stop them (kill " + " ".join(str(pid) for pid, *_ in found) + ") and run again, "
+               f"Stop them ({stop_command([pid for pid, *_ in found])}) and run again, "
                "or set DISTROAV_ALLOW_STRAYS=1 to run with them.")
     if os.environ.get("DISTROAV_ALLOW_STRAYS"):
         print(f"\nWARNING: {message}", file=sys.stderr)
@@ -145,15 +203,29 @@ def newest_mac_obs():
 
 
 def pytest_report_header(config):
+    """Say which plugin the run tests, and what it was made from, so that a
+    failure says what it was a failure of"""
     if use_installed_plugin():
         return "distroav plugin under test: the one OBS has installed"
-    if IS_MAC:
-        given = os.environ.get("DISTROAV_PLUGIN_BUNDLE")
-        found = sorted(REPO_ROOT.glob("build_*/rundir/*/distroav.plugin"))
-        return f"distroav plugin under test: {given or (found[0] if found else 'none found')}"
-    given = os.environ.get("DISTROAV_PLUGIN_DIR")
-    found = sorted(p.parent for p in REPO_ROOT.glob(f"build_*/rundir/*/{PLUGIN_LIB}"))
-    return f"distroav plugin under test: {given or (found[0] if found else 'none found')}"
+    try:
+        return describe_build(locate_plugin(), REPO_ROOT)
+    except PluginBuildError as e:
+        return f"distroav plugin under test: none ({e})"
+
+
+# What the OBS of the session says it loaded, for the report at the end
+_loaded = {}
+
+
+def pytest_terminal_summary(terminalreporter):
+    if _loaded.get("plugin") or _loaded.get("obs"):
+        terminalreporter.write_line(
+            f"distroav plugin loaded by OBS {_loaded.get('obs') or '(version unknown)'}: "
+            f"version {_loaded.get('plugin') or '(not stated in the log)'}")
+    if _loaded.get("foreign"):
+        terminalreporter.write_line(
+            "WARNING: other plugins are in the OBS folder, and were loaded with the one under test: "
+            + ", ".join(_loaded["foreign"]), yellow=True)
 
 
 def obs_start_timeout() -> float:
@@ -170,15 +242,43 @@ def free_port():
         return s.getsockname()[1]
 
 
+def locate_plugin() -> Path:
+    """The plugin to test: the file (distroav.dll, distroav.so) or bundle
+    (distroav.plugin) that DISTROAV_PLUGIN_DIR or DISTROAV_PLUGIN_BUNDLE names,
+    or else the best build this checkout has: a release one, never a Debug one,
+    which is not picked for a run that has not asked for it"""
+    if IS_MAC:
+        given = os.environ.get("DISTROAV_PLUGIN_BUNDLE")
+        if given:
+            if not Path(given).is_dir():
+                raise PluginBuildError(f"DISTROAV_PLUGIN_BUNDLE={given} is not a distroav.plugin folder.")
+            return Path(given)
+        return choose_build(find_builds(REPO_ROOT, "distroav.plugin", need_locale=False), "distroav.plugin")
+    given = os.environ.get("DISTROAV_PLUGIN_DIR")
+    if given:
+        if not (Path(given) / PLUGIN_LIB).is_file() or not (Path(given) / "distroav" / "locale").is_dir():
+            raise PluginBuildError(f"DISTROAV_PLUGIN_DIR={given} does not hold {PLUGIN_LIB} and distroav/locale "
+                                   "(a build_*/rundir/<config> folder does).")
+        return Path(given) / PLUGIN_LIB
+    return choose_build(find_builds(REPO_ROOT, PLUGIN_LIB, need_locale=True), PLUGIN_LIB)
+
+
+def checked_plugin() -> Path:
+    """locate_plugin(), or a stop of the run if there is none, or it was built
+    from sources that are not the ones in the checkout now"""
+    try:
+        artifact = locate_plugin()
+        reason = None if os.environ.get("DISTROAV_ALLOW_STALE") else stale_reason(artifact, REPO_ROOT)
+    except PluginBuildError as e:
+        pytest.exit(str(e), returncode=4)
+    if reason:
+        pytest.exit(reason, returncode=4)
+    return artifact
+
+
 def find_plugin_bundle():
     """macOS: the distroav.plugin to test"""
-    given = os.environ.get("DISTROAV_PLUGIN_BUNDLE")
-    candidates = [Path(given)] if given else sorted(REPO_ROOT.glob("build_*/rundir/*/distroav.plugin"))
-    for candidate in candidates:
-        if candidate.is_dir():
-            return candidate
-    pytest.exit("No built plugin found: set DISTROAV_PLUGIN_BUNDLE to the distroav.plugin to test "
-                "(a build_*/rundir/<config> folder holds it).", returncode=4)
+    return checked_plugin()
 
 
 def use_installed_plugin() -> bool:
@@ -209,13 +309,8 @@ def installed_windows_plugin(plugins_root: Path):
 
 
 def find_plugin_dir():
-    given = os.environ.get("DISTROAV_PLUGIN_DIR")
-    candidates = [Path(given)] if given else sorted(p.parent for p in REPO_ROOT.glob(f"build_*/rundir/*/{PLUGIN_LIB}"))
-    for candidate in candidates:
-        if (candidate / PLUGIN_LIB).is_file() and (candidate / "distroav" / "locale").is_dir():
-            return candidate
-    pytest.exit(f"No built plugin found: set DISTROAV_PLUGIN_DIR to the folder holding {PLUGIN_LIB} "
-                "and distroav/locale (a build_*/rundir/<config> folder).", returncode=4)
+    """Windows and Linux: the folder holding the plugin and its locale"""
+    return checked_plugin().parent
 
 
 def obs_config_root(home: Path, system=None) -> Path:
@@ -275,7 +370,15 @@ def install_plugin_windows(install: Path, plugin_dir: Path):
     dll_dir = install / "obs-plugins" / "64bit"
     data_dir = install / "data" / "obs-plugins" / "distroav"
     dll_dir.mkdir(parents=True, exist_ok=True)
-    shutil.copy2(plugin_dir / PLUGIN_LIB, dll_dir / PLUGIN_LIB)
+    copy_replace(plugin_dir / PLUGIN_LIB, dll_dir / PLUGIN_LIB)
+    verify_installed(plugin_dir / PLUGIN_LIB, dll_dir / PLUGIN_LIB)
+    # The symbols, so that a crash in the plugin can be read; the last build's
+    # are not left beside this one's code
+    pdb = plugin_dir / "distroav.pdb"
+    if pdb.is_file():
+        copy_replace(pdb, dll_dir / pdb.name)
+    else:
+        (dll_dir / "distroav.pdb").unlink(missing_ok=True)
     if data_dir.exists():
         shutil.rmtree(data_dir)
     data_dir.mkdir(parents=True)
@@ -323,9 +426,13 @@ class ObsProcess:
     """One OBS, started on a home folder and stoppable and startable again on
     the same one."""
 
-    def __init__(self, binary, home: Path, log_path: Path, ws_port, ws_password, require_clean_exit=False):
+    def __init__(self, binary, home: Path, log_path: Path, ws_port, ws_password, require_clean_exit=False,
+                 config_dir=None):
         self.binary = binary
         self.log_path = log_path
+        # Where OBS keeps its own log of each start, which is fuller than what
+        # it prints
+        self.config_dir = config_dir
         self.ws_port = ws_port
         self.ws_password = ws_password
         self.env = dict(os.environ, HOME=str(home))
@@ -395,21 +502,24 @@ class ObsProcess:
             raise RuntimeError(f"the plugin's NDI outputs were never made (is DistroAV "
                                f"installed, and does it load?); see {self.log_path}")
 
-        problem = loaded_plugin_problem(self.log_path.read_text(errors="replace"))
+        text = self.log_text()
+        problem = loaded_plugin_problem(text) or plugin_load_problem(text)
         if problem:
             self.stop()
             raise RuntimeError(f"OBS is not running the plugin under test: {problem}")
+        _loaded.update(plugin=plugin_log_version(text), obs=obs_log_version(text))
 
-    def stop(self, timeout=30):
-        """Quits OBS the way a user does, and says whether it exited by itself"""
-        if self.ws is not None:
-            try:
-                self.ws.close()
-            except Exception:
-                pass
-            self.ws = None
-        if self.proc is None:
-            return True
+    def log_text(self) -> str:
+        """What OBS has said: what it printed, and its own log of the last
+        start, if it keeps one"""
+        parts = [self.log_path.read_text(errors="replace")]
+        logs = sorted((self.config_dir / "logs").glob("*.txt"), key=lambda p: p.stat().st_mtime) \
+            if self.config_dir is not None and (self.config_dir / "logs").is_dir() else []
+        if logs:
+            parts.append(logs[-1].read_text(errors="replace"))
+        return "\n".join(parts)
+
+    def _ask_to_quit(self):
         # SIGINT where OBS closes its main window on it, which is every version
         # since 23.2; SIGTERM is a normal quit only since 32.1
         if IS_WIN:
@@ -419,8 +529,36 @@ class ObsProcess:
                 os.killpg(self.proc.pid, signal.SIGINT if IS_MAC else signal.SIGTERM)
             except ProcessLookupError:
                 pass
+
+    def stop(self, timeout=30, retry_every=5):
+        """Quits OBS the way a user does, and says whether it exited by itself
+
+        On Windows the request to quit is a close message that is sent once, and
+        an OBS that has only just started its outputs has been seen to drop it
+        and then sit there until it is killed. So it is asked again every
+        `retry_every` seconds until `timeout`. Elsewhere it is asked once.
+        """
+        if self.ws is not None:
+            try:
+                self.ws.close()
+            except Exception:
+                pass
+            self.ws = None
+        # Not the status of an earlier OBS: None is what a kill leaves
+        self.last_returncode = None
+        if self.proc is None:
+            return True
+        deadline = time.monotonic() + timeout
+        step = retry_every if IS_WIN else timeout
         try:
-            self.proc.wait(timeout)
+            while True:
+                self._ask_to_quit()
+                try:
+                    self.proc.wait(max(0.0, min(step, deadline - time.monotonic())))
+                    break
+                except subprocess.TimeoutExpired:
+                    if time.monotonic() >= deadline:
+                        raise
             self.last_returncode = self.proc.returncode
             clean = not self.require_clean_exit or self.proc.returncode == 0
             if self.proc.returncode != 0:
@@ -589,10 +727,17 @@ class World:
 
 
 @pytest.fixture(scope="session")
-def obs_world(tmp_path_factory):
+def obs_world(tmp_path_factory, request):
     if platform.system() == "Linux" and not os.environ.get("DISPLAY"):
         pytest.exit("OBS needs a display: set DISPLAY (xvfb-run works).", returncode=4)
-    binary = os.environ.get("DISTROAV_OBS_BINARY") or (newest_mac_obs() if IS_MAC else shutil.which("obs"))
+    binary = os.environ.get("DISTROAV_OBS_BINARY")
+    if not binary and IS_WIN:
+        # The latest OBS release, which the suite downloads and keeps for itself
+        try:
+            binary = str(provision())
+        except ProvisionError as e:
+            pytest.exit(str(e), returncode=4)
+    binary = binary or (newest_mac_obs() if IS_MAC else shutil.which("obs"))
     if not binary:
         pytest.exit("No OBS found: set DISTROAV_OBS_BINARY.", returncode=4)
     if use_installed_plugin():
@@ -602,9 +747,32 @@ def obs_world(tmp_path_factory):
             Path("/Library/Application Support/obs-studio/plugins")) if IS_MAC else None
     else:
         plugin = find_plugin_bundle() if IS_MAC else find_plugin_dir()
+        if IS_WIN and not os.environ.get("DISTROAV_SKIP_PREFLIGHT"):
+            # Windows says only that a module was not found, if any it needs is
+            # not, so look before OBS is started
+            try:
+                problems = preflight(plugin / PLUGIN_LIB, Path(binary).resolve().parent)
+            except PluginBuildError as e:
+                problems = [str(e)]
+            if problems:
+                pytest.exit(f"The plugin in {plugin} cannot load into the OBS at {binary}:\n  - "
+                            + "\n  - ".join(problems) + "\nSet DISTROAV_SKIP_PREFLIGHT=1 to try it anyway.",
+                            returncode=4)
 
     # Windows: the OBS install is the home, since that is where a portable
-    # one keeps its profile; it is one for testing, and is left in place
+    # one keeps its profile; it is one for testing, and is left in place. One
+    # run at a time in it, as each takes the profile of the one before.
+    if IS_WIN:
+        lock = Path(binary).resolve().parents[2] / "distroav-it.lock"
+        try:
+            acquire(lock)
+        except RunLocked as e:
+            pytest.exit(f"Another run of the suite is using the OBS in {lock.parent}: {e}.\n"
+                        "Two runs in one OBS folder take each other's profile. Wait for it to finish, or "
+                        "give this one an OBS of its own (DISTROAV_OBS_BINARY, or DISTROAV_IT_CACHE).",
+                        returncode=3)
+        request.addfinalizer(lambda: release(lock))
+        _loaded["foreign"] = foreign_plugins(lock.parent)
     home = portable_home(Path(binary)) if IS_WIN else Path(tempfile.mkdtemp(prefix="distroav-it-home-"))
     config_dir = obs_config_root(home)
     ws_port = free_port()
@@ -628,13 +796,16 @@ def obs_world(tmp_path_factory):
             install_plugin_windows(home, stage)
             shutil.rmtree(stage, ignore_errors=True)
     elif IS_WIN:
-        install_plugin_windows(home, plugin)
+        try:
+            install_plugin_windows(home, plugin)
+        except PluginBuildError as e:
+            pytest.exit(str(e), returncode=4)
     else:
         (install_plugin_bundle if IS_MAC else install_plugin)(config_dir, plugin)
 
     scratch = tmp_path_factory.mktemp("world")
     obs = ObsProcess(binary, home, scratch / "obs.log", ws_port, ws_password,
-                     require_clean_exit=bool(os.environ.get("DISTROAV_REQUIRE_CLEAN_QUIT")))
+                     require_clean_exit=bool(os.environ.get("DISTROAV_REQUIRE_CLEAN_QUIT")), config_dir=config_dir)
     obs.start()
     world = World(obs, config_dir, scratch, main_output_name, preview_output_name)
     try:

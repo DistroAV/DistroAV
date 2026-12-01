@@ -15,10 +15,27 @@ here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 repo="$(dirname "${here}")"
 venv="${DISTROAV_IT_VENV:-${TMPDIR:-/tmp}/distroav-integration-venv}"
 
-if [[ ! -x "${venv}/bin/python" ]]; then
-	python3 -m venv "${venv}"
+requirements="${repo}/tests/integration/requirements.txt"
+imports="import pip, pytest, websockets, cyndilib, PIL"
+
+# A virtualenv cut off while it was made has a python and nothing else
+make_venv() {
+	python3 -m venv --clear "${venv}"
+}
+if ! "${venv}/bin/python" -c "import pip" 2>/dev/null; then
+	[[ -e "${venv}" ]] && echo "WARNING: the virtualenv at ${venv} is broken: making it again" >&2
+	make_venv
 fi
-"${venv}/bin/pip" install --quiet -r "${repo}/tests/integration/requirements.txt"
+if ! "${venv}/bin/python" -m pip install --quiet -r "${requirements}"; then
+	if "${venv}/bin/python" -c "${imports}" 2>/dev/null; then
+		# Not able to reach the index, say: what is installed is what was asked for
+		echo "WARNING: could not install the requirements; using those already installed" >&2
+	else
+		echo "WARNING: the requirements did not install into ${venv}: making it again" >&2
+		make_venv
+		"${venv}/bin/python" -m pip install --quiet -r "${requirements}"
+	fi
+fi
 
 cd "${repo}"
 exec "${venv}/bin/python" -m pytest tests/integration "$@"
