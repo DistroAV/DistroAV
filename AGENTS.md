@@ -76,10 +76,11 @@ build the plugin: build it first (`windows-ci-x64` preset, `RelWithDebInfo`), th
 - A run takes about two minutes and opens OBS windows. If a run is interrupted
   it can leave an OBS running: the next run refuses to start and prints the
   `taskkill` command to stop it. Stop only OBS processes the suite started.
-- One run at a time per OBS folder (`distroav-it.lock`).
+- One run at a time: a second run is refused while the first's OBS is running.
+  That OBS is not a stray, so do not stop it.
 - Changes to the suite itself go under `tests/integration/` and `scripts/`; the
-  helpers that decide what is tested (`plugin_build.py`, `obs_provision.py`,
-  `run_lock.py`) have OBS-free tests alongside them.
+  helpers that decide what is tested (`plugin_build.py`, `obs_provision.py`)
+  have OBS-free tests alongside them.
 
 ## Lint / format (CI-enforced on Linux/macOS runners; scripted locally on any OS)
 

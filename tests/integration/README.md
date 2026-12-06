@@ -315,13 +315,10 @@ about the firewall, say), is the usual way to leave one.
 
 ## One run at a time
 
-On Windows a run keeps a lock file, `distroav-it.lock`, in the OBS folder it
-uses, as each run puts the profile of the last aside and makes a new one: two
-started together would take each other's.
-A second run in that folder stops, and names the process that has it.
-A lock left by a run that died is taken over.
-To run two at once, give each its own OBS (`DISTROAV_OBS_BINARY`, or a
-`DISTROAV_IT_CACHE` each).
+Run the suite once at a time: each run puts the profile of the last aside and
+makes a new one, so two in the same OBS folder would take each other's.
+A second run does not start while the first's OBS is running: it is listed as
+above, but it is not a stray, so do not stop it while that run is going.
 Another test suite for another plugin (obs-ptz's, say) should have an OBS folder
 of its own too, and not this one's.
 

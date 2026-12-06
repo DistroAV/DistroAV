@@ -50,6 +50,12 @@ EVENTS_KEPT = 20000
 class Client:
     def __init__(self, url, password=None, timeout=10, event_subscriptions=0, keepalive=20):
         # keepalive: how often the connection is pinged, and how long an answer is waited for
+        # timeout: for the whole handshake, connecting and the two messages
+        deadline = time.monotonic() + timeout
+
+        def left():
+            return max(0.05, deadline - time.monotonic())
+
         options = dict(open_timeout=timeout, ping_interval=keepalive, ping_timeout=keepalive)
         try:
             self._ws = connect(url, legacy=True, **options)
@@ -59,7 +65,7 @@ class Client:
             self._ws = connect(url, **options)
         self._ids = itertools.count(1)
 
-        hello = json.loads(self._ws.recv(timeout=timeout))
+        hello = json.loads(self._ws.recv(timeout=left()))
         if hello.get("op") != OP_HELLO:
             raise ObsWebSocketError(f"expected Hello, got {hello}")
 
@@ -71,7 +77,7 @@ class Client:
                 hashlib.sha256(secret + auth["challenge"].encode()).digest()).decode()
         self._ws.send(json.dumps({"op": OP_IDENTIFY, "d": identify}))
 
-        ack = json.loads(self._ws.recv(timeout=timeout))
+        ack = json.loads(self._ws.recv(timeout=left()))
         if ack.get("op") != OP_IDENTIFIED:
             raise ObsWebSocketError(f"Identify failed: {ack}")
 
@@ -199,7 +205,9 @@ def connect_when_ready(url, password=None, timeout=30, event_subscriptions=0, al
         if not alive():
             raise ObsWebSocketError(f"the server exited while it was being waited for: {last_error}")
         try:
-            return Client(url, password=password, event_subscriptions=event_subscriptions)
+            # What is left of the deadline, so that one attempt cannot outlast it
+            return Client(url, password=password, event_subscriptions=event_subscriptions,
+                          timeout=max(0.1, min(10, deadline - time.time())))
         except Exception as e:  # websockets raises its own, OSError, EOFError...
             last_error = e
             time.sleep(0.2)

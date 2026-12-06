@@ -49,7 +49,6 @@ from PIL import Image, ImageStat
 from plugin_build import (PluginBuildError, choose_build, copy_replace, describe_build, find_builds, foreign_plugins,
                           obs_log_version, plugin_load_problem, plugin_log_version, preflight, stale_reason,
                           verify_installed)
-from run_lock import RunLocked, acquire, release
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 
@@ -790,18 +789,9 @@ def obs_world(tmp_path_factory, request):
 
     # Windows: the OBS install is the home, since that is where a portable
     # one keeps its profile; it is one for testing, and is left in place. One
-    # run at a time in it, as each takes the profile of the one before.
+    # run at a time in it: a second finds the first's OBS, and stops there
     if IS_WIN:
-        lock = Path(binary).resolve().parents[2] / "distroav-it.lock"
-        try:
-            acquire(lock)
-        except RunLocked as e:
-            pytest.exit(f"Another run of the suite is using the OBS in {lock.parent}: {e}.\n"
-                        "Two runs in one OBS folder take each other's profile. Wait for it to finish, or "
-                        "give this one an OBS of its own (DISTROAV_OBS_BINARY, or DISTROAV_IT_CACHE).",
-                        returncode=3)
-        request.addfinalizer(lambda: release(lock))
-        _loaded["foreign"] = foreign_plugins(lock.parent)
+        _loaded["foreign"] = foreign_plugins(Path(binary).resolve().parents[2])
     home = portable_home(Path(binary)) if IS_WIN else Path(tempfile.mkdtemp(prefix="distroav-it-home-"))
     config_dir = obs_config_root(home)
     ws_port = free_port()
@@ -835,9 +825,10 @@ def obs_world(tmp_path_factory, request):
     scratch = tmp_path_factory.mktemp("world")
     obs = ObsProcess(binary, home, scratch / "obs.log", ws_port, ws_password,
                      require_clean_exit=bool(os.environ.get("DISTROAV_REQUIRE_CLEAN_QUIT")), config_dir=config_dir)
-    obs.start()
+
     world = World(obs, config_dir, scratch, main_output_name, preview_output_name)
     try:
+        obs.start()
         yield world
     finally:
         clean = obs.stop()

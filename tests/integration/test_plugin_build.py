@@ -12,8 +12,8 @@ import pytest
 import plugin_build
 from conftest import IS_WIN, PLUGIN_LIB
 from plugin_build import (PluginBuildError, choose_build, debug_runtime_imports, describe_build, find_builds,
-                          obs_log_version, pe_imports, plugin_load_problem, plugin_log_version, preflight,
-                          stale_reason)
+                          foreign_plugins, obs_log_version, pe_imports, plugin_load_problem, plugin_log_version,
+                          preflight, stale_reason)
 
 
 def make_build(repo, config, build="build_x64", when=None, name=PLUGIN_LIB):
@@ -252,3 +252,27 @@ def test_what_a_run_says_it_tested_names_the_file_its_hash_and_its_configuration
     assert str(built) in text
     assert "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad" in text  # sha256 of "abc"
     assert "configuration RelWithDebInfo" in text
+
+
+def test_what_else_is_in_the_plugin_folder_of_a_current_obs_is_named(tmp_path):
+    (tmp_path / "core").mkdir()
+    folder = tmp_path / "obs-plugins" / "64bit"
+    folder.mkdir(parents=True)
+    for name in ("distroav.dll", "obs-ptz.dll", "distroav.pdb", "other.dll"):
+        (folder / name).touch()
+
+    assert foreign_plugins(tmp_path) == ["obs-ptz.dll", "other.dll"]
+
+
+def test_nothing_is_said_of_an_older_obs_whose_own_plugins_are_in_that_folder(tmp_path):
+    folder = tmp_path / "obs-plugins" / "64bit"
+    folder.mkdir(parents=True)
+    (folder / "win-capture.dll").touch()
+
+    assert foreign_plugins(tmp_path) == []
+
+
+def test_an_obs_with_no_plugin_folder_has_no_foreign_plugins(tmp_path):
+    (tmp_path / "core").mkdir()
+
+    assert foreign_plugins(tmp_path) == []
