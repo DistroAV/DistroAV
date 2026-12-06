@@ -7,6 +7,10 @@
 #define MyAppURL "@PLUGIN_WEBSITE@"
 #define MyAppId "@WINDOWS_APP_UUID@"
 
+#if VER < EncodeVer(6,1,0)
+  #error This script requires Inno Setup 6.1.0 or newer (TDownloadWizardPage).
+#endif
+
 [Setup]
 ; NOTE: The value of AppId uniquely identifies this application.
 ; Do not use the same AppId value in installers for other applications.
@@ -36,6 +40,7 @@ Name: "english"; MessagesFile: "compiler:Default.isl"
 [Tasks]
 Name: RemoveOBSNDI; Description: "Remove OBS-NDI plugin"; GroupDescription: "Clean-up";
 Name: AddFirewallEntry; Description: "Allow OBS/DistroAV in Windows Firewall (requires admin privileges)"; GroupDescription: "Post-Install Actions";
+Name: installndi; Description: "Download and install the required NDI 6 Runtime (Recommended)"; GroupDescription: "Dependencies:"; Check: not IsNDIRuntimeInstalled
 
 [Files]
 Source: "..\release\Package\{#MyProjectName}\*"; DestDir: "{app}"; Flags: recursesubdirs createallsubdirs ignoreversion
@@ -46,6 +51,12 @@ Source: "distroav.ico"; DestDir: "{app}"; Flags: ignoreversion
 Name: "{group}\{cm:ProgramOnTheWeb,{#MyAppName}}"; Filename: "{#MyAppURL}"
 Name: "{group}\{#MyAppName} (Launch OBS)"; Filename: "{code:GetOBSDirName}\bin\64bit\obs64.exe"; WorkingDir: "{code:GetOBSDirName}\bin\64bit"; IconFilename: "{app}\distroav.ico"; AppUserModelID: "{#MyProjectName}.LaunchOBS"; Comment: "Launch OBS Studio with {#MyAppName}"
 Name: "{group}\Debug {#MyAppName} (OBS verbose log)"; Filename: "{code:GetOBSDirName}\bin\64bit\obs64.exe"; Parameters: "--distroav-debug"; WorkingDir: "{code:GetOBSDirName}\bin\64bit"; IconFilename: "{app}\distroav.ico"; AppUserModelID: "{#MyProjectName}.DebugOBS"; Comment: "Launch OBS Studio with debug logging for {#MyAppName} debugging"
+
+[Run]
+; Interactive by default: the user must see and accept the NDI Runtime EULA. {tmp} is removed automatically on exit.
+Filename: "{tmp}\NDIRuntimeInstaller.exe"; StatusMsg: "Installing NDI 6 Runtime..."; Flags: waituntilterminated; Check: ShouldRunNDIInstaller(False)
+; Silent mode, only when explicitly requested with /INSTALLNDI=1 (the caller accepts the NDI EULA).
+Filename: "{tmp}\NDIRuntimeInstaller.exe"; Parameters: "/VERYSILENT /NORESTART /SUPPRESSMSGBOXES"; Flags: waituntilterminated; Check: ShouldRunNDIInstaller(True)
 
 [Code]
 // Remove old OBS-NDI conflicting plugin - by Trouffman for DistroAV https://github.com/DistroAV/DistroAV/ & https://github.com/DistroAV/DistroAV/wiki/OBS%E2%80%90NDI-Is-Now-DistroAV
@@ -260,4 +271,103 @@ begin
     if ( DelTree(ExpandConstant('{code:GetOBSDirName}\obs-plugins\64bit\distroav*'), False, True, True) ) then
       Log('Removed old distroav plugin files (if found): ' + ExpandConstant('{code:GetOBSDirName}\obs-plugins\64bit\distroav*'));
   end;
+end;
+
+// NDI 6 Runtime detection
+const NDIRuntimeDll = 'Processing.NDI.Lib.x64.dll';
+const NDIRuntimeUrl = 'https://distroav.org/ndi/redist-windows';
+
+var
+  DownloadPage: TDownloadWizardPage;
+  NDIRuntimeDownloaded: Boolean;
+
+function IsNDIRuntimeInstalled: Boolean;
+var
+  RuntimeDir: String;
+begin
+  Result := False;
+  if RegQueryStringValue(HKLM, 'SYSTEM\CurrentControlSet\Control\Session Manager\Environment', 'NDI_RUNTIME_DIR_V6', RuntimeDir) then
+    if FileExists(AddBackslash(ExpandConstant(RuntimeDir)) + NDIRuntimeDll) then
+      Result := True;
+  if not Result then
+    begin
+      RuntimeDir := GetEnv('NDI_RUNTIME_DIR_V6');
+      if (RuntimeDir <> '') and FileExists(AddBackslash(RuntimeDir) + NDIRuntimeDll) then
+        Result := True;
+    end;
+  // Fallback: default install path (64-bit Program Files as well, since this installer may run as 32-bit)
+  if not Result then
+    Result := FileExists(ExpandConstant('{commonpf}\NDI\NDI 6 Runtime\v6\' + NDIRuntimeDll))
+      or FileExists(ExpandConstant('{commonpf64}\NDI\NDI 6 Runtime\v6\' + NDIRuntimeDll));
+end;
+
+// Silent installs only get the NDI Runtime with /INSTALLNDI=1; interactive installs follow the installndi task.
+function WantsNDIRuntime: Boolean;
+begin
+  if WizardSilent then
+    Result := (ExpandConstant('{param:INSTALLNDI|0}') = '1') and not IsNDIRuntimeInstalled
+  else
+    Result := WizardIsTaskSelected('installndi');
+end;
+
+function ShouldRunNDIInstaller(Silent: Boolean): Boolean;
+begin
+  Result := (Silent = WizardSilent) and WantsNDIRuntime and NDIRuntimeDownloaded;
+end;
+
+// Download here in silent mode; NextButtonClick is also called for silent installs.
+function PrepareToInstall(var NeedsRestart: Boolean): String;
+begin
+  Result := '';
+  if WizardSilent then
+    begin
+      if WantsNDIRuntime then
+        begin
+          Log('NDI Runtime: silent install requested, downloading.');
+          try
+            DownloadTemporaryFile(NDIRuntimeUrl, 'NDIRuntimeInstaller.exe', '', nil);
+            NDIRuntimeDownloaded := True;
+          except
+            Log('NDI Runtime download failed: ' + GetExceptionMessage);
+            DeleteFile(ExpandConstant('{tmp}\NDIRuntimeInstaller.exe'));
+          end;
+        end
+      else
+        Log('NDI Runtime: silent install not requested or already installed, skipping.');
+    end;
+end;
+
+procedure InitializeWizard;
+begin
+  DownloadPage := CreateDownloadPage(SetupMessage(msgWizardPreparing), SetupMessage(msgPreparingDesc), nil);
+end;
+
+function NextButtonClick(CurPageID: Integer): Boolean;
+begin
+  Result := True;
+  if not WizardSilent and (CurPageID = wpReady) and WizardIsTaskSelected('installndi') then
+    begin
+      NDIRuntimeDownloaded := False;
+      DownloadPage.Clear;
+      // Empty SHA-256 on purpose: the upstream binary behind the redirect URL changes over time.
+      DownloadPage.Add(NDIRuntimeUrl, 'NDIRuntimeInstaller.exe', '');
+      DownloadPage.Show;
+      try
+        try
+          DownloadPage.Download;
+          NDIRuntimeDownloaded := True;
+        except
+          if DownloadPage.AbortedByUser then
+            Result := False
+          else
+            begin
+              Log('NDI Runtime download failed: ' + GetExceptionMessage);
+              DeleteFile(ExpandConstant('{tmp}\NDIRuntimeInstaller.exe'));
+              SuppressibleMsgBox('The NDI Runtime download failed. DistroAV will still be installed, but you must install the NDI Runtime manually from ' + NDIRuntimeUrl + ' (or https://ndi.video).', mbError, MB_OK, IDOK);
+            end;
+        end;
+      finally
+        DownloadPage.Hide;
+      end;
+    end;
 end;
