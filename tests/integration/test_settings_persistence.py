@@ -32,6 +32,9 @@ def test_source_settings_survive_a_restart(obs_world):
 
 def test_main_output_stopped_over_websocket_stays_off_after_a_restart(obs_world, output_on):
     obs_world.ws.call("StopOutput", {"outputName": OUTPUT})
+    # The plugin saves that it stopped when the output says so, which can be
+    # after the request has returned: quit before then and it starts again
+    obs_world.wait_for_plugin_config("MainOutputEnabled", "false")
     obs_world.restart_obs()
 
     # The plugin's own account of it, then the network's: the receiver alone
@@ -46,12 +49,14 @@ def test_main_output_stopped_over_websocket_stays_off_after_a_restart(obs_world,
 
 def test_main_output_started_over_websocket_is_on_after_a_restart(obs_world, output_on):
     obs_world.ws.call("StopOutput", {"outputName": OUTPUT})
+    obs_world.wait_for_plugin_config("MainOutputEnabled", "false")
     obs_world.restart_obs()
 
     # Off, before it is started: otherwise nothing here shows that either
     # request did anything, and a client that dropped both would pass
     assert not obs_world.ws.call("GetOutputStatus", {"outputName": OUTPUT})["outputActive"]
     obs_world.ws.call("StartOutput", {"outputName": OUTPUT})
+    obs_world.wait_for_plugin_config("MainOutputEnabled", "true")
     obs_world.restart_obs()
 
     assert obs_world.ws.call("GetOutputStatus", {"outputName": OUTPUT})["outputActive"]

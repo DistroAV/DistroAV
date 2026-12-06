@@ -251,6 +251,14 @@ The output is then published as soon as OBS has loaded, and can be stopped and
 started over obs-websocket as "NDI Main Output".
 `World.add_color_source()` gives a scene a known picture to publish.
 
+The plugin saves that the output started or stopped when the output reports it,
+which can be after the obs-websocket request has returned.
+A test that quits OBS right after changing the output therefore waits first
+for the change to be in `user.ini`, where the plugin keeps its settings from
+OBS 31 (`World.wait_for_plugin_config()`):
+otherwise OBS can quit before it is saved, and the output comes back on the
+next start as it was.
+
 ## Filters
 
 `World.add_filter()` puts an `ndi_filter` or `ndi_audiofilter` on a source and

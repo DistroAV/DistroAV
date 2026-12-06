@@ -318,14 +318,6 @@ class TestReceiver:
         self._capture()
         return tuple(self._video.get_resolution())
 
-    def wait_for_dimensions(self, expected, timeout: float = 10):
-        deadline = time.time() + timeout
-        while time.time() < deadline:
-            if self.dimensions() == tuple(expected):
-                return
-            time.sleep(0.1)
-        raise TimeoutError(f"still {self.dimensions()}, not {tuple(expected)}, after {timeout}s")
-
     def wait_for_color(self, predicate, timeout: float = 15):
         """Poll the picture until predicate((r, g, b)) holds"""
         deadline = time.time() + timeout

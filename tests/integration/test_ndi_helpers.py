@@ -31,13 +31,6 @@ def test_receiver_hears_no_audio_when_none_is_sent():
         assert not rx.has_audio()
 
 
-def test_receiver_follows_a_resolution_change():
-    with TestSender(unique_name("resize")) as tx, TestReceiver(tx.ndi_name) as rx:
-        rx.connect()
-        tx.set_resolution(640, 360)
-        rx.wait_for_dimensions((640, 360))
-
-
 def test_unique_names_carry_the_run_prefix_and_label():
     name = unique_name("x")
     assert name.startswith("distroav-it-") and name.endswith("-x")

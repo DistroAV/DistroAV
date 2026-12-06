@@ -26,6 +26,7 @@ $DISTROAV_OBS_BINARY, or the newest release in /Applications.
 """
 
 import base64
+import configparser
 import json
 import os
 import platform
@@ -607,6 +608,34 @@ class World:
         self._obs.start()
         assert clean, (f"OBS did not quit cleanly (exit status {self._obs.last_returncode}; None means "
                        "it had to be killed)")
+
+    def plugin_config(self, key: str):
+        """The value of `key` in the plugin's section of OBS's settings as it is
+        on disk now, or None if it is not there. The plugin keeps them in
+        user.ini from OBS 31; global.ini is where they were, and where the
+        fixture writes them first."""
+        parser = configparser.RawConfigParser(strict=False)
+        parser.optionxform = str  # OBS's keys are case-sensitive
+        for name in ("user.ini", "global.ini"):
+            try:
+                parser.read(self.config_dir / name, encoding="utf-8-sig")
+            except (OSError, configparser.Error):
+                continue
+            value = parser.get("NDIPlugin", key, fallback=None)
+            if value is not None:
+                return value
+        return None
+
+    def wait_for_plugin_config(self, key: str, value: str, timeout=10):
+        """Wait until the plugin has saved `key` as `value`. The plugin saves
+        when its output reports that it started or stopped, which can be after
+        the websocket request for it has returned: quitting OBS before then
+        loses the change."""
+        try:
+            self.wait_for(lambda: self.plugin_config(key) == value, timeout=timeout, interval=0.1)
+        except AssertionError:
+            raise AssertionError(f"the plugin has not saved {key}={value} in {timeout}s "
+                                 f"(global.ini has {self.plugin_config(key)!r})") from None
 
     def wait_for(self, predicate, timeout=5, interval=0.1):
         """Poll until predicate() is true. One that raises counts as not yet,
