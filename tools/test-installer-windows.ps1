@@ -156,6 +156,8 @@ if ($Installer) {
   }
   elseif ($AllowNdiInstall) {
     Assert-That ($upgrade.Log -match 'silent install requested, downloading') 'runtime download requested'
+    Assert-That ($upgrade.Log -match 'NDI Runtime: checksum verified\.') 'runtime checksum verified'
+    Assert-That ($upgrade.Log -match 'NDI Runtime: signature verified for Vizrt AG\.') 'runtime publisher signature verified'
     Assert-That ($upgrade.Log -match '(?s)Filename: [^\r\n]*\\NDIRuntimeInstaller\.exe.*?Process exit code: 0') 'runtime installer executed successfully'
     Assert-That (Test-NdiRuntimeInstalled) 'NDI Runtime installed'
     if ($upgrade.ExitCode -eq 0 -and (Test-NdiRuntimeInstalled)) {

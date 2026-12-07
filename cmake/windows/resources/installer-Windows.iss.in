@@ -7,8 +7,8 @@
 #define MyAppURL "@PLUGIN_WEBSITE@"
 #define MyAppId "@WINDOWS_APP_UUID@"
 
-#if VER < EncodeVer(6,1,0)
-  #error This script requires Inno Setup 6.1.0 or newer (TDownloadWizardPage).
+#if VER < EncodeVer(6,3,0)
+  #error This script requires Inno Setup 6.3.0 or newer for protected temporary directories.
 #endif
 
 [Setup]
@@ -276,6 +276,7 @@ end;
 // NDI 6 Runtime detection
 const NDIRuntimeDll = 'Processing.NDI.Lib.x64.dll';
 const NDIRuntimeUrl = 'https://distroav.org/ndi/redist-windows';
+const NDIRuntimeChecksumUrl = 'https://distroav.org/api/ndi-runtime/windows/sha256';
 
 var
   DownloadPage: TDownloadWizardPage;
@@ -315,6 +316,50 @@ begin
   Result := (Silent = WizardSilent) and WantsNDIRuntime and NDIRuntimeDownloaded;
 end;
 
+function GetNDIRuntimeChecksum: String;
+var
+  Content: AnsiString;
+  Size, I: Integer;
+  Path: String;
+begin
+  Path := ExpandConstant('{tmp}\NDIRuntime.sha256');
+  DownloadTemporaryFile(NDIRuntimeChecksumUrl, 'NDIRuntime.sha256', '', nil);
+  if not FileSize(Path, Size) or (Size <> 64) then
+    RaiseException('NDI Runtime checksum has an invalid length.');
+  if not LoadStringFromFile(Path, Content) then
+    RaiseException('Could not read the NDI Runtime checksum.');
+  Result := Content;
+  for I := 1 to Length(Result) do
+    if not (Result[I] in ['0'..'9', 'a'..'f', 'A'..'F']) then
+      RaiseException('NDI Runtime checksum is not hexadecimal.');
+end;
+
+function VerifyNDIRuntimeSignature: Boolean;
+var
+  FileName, Command: String;
+  ResultCode: Integer;
+begin
+  FileName := ExpandConstant('{tmp}\NDIRuntimeInstaller.exe');
+  StringChangeEx(FileName, '''', '''''', True);
+  Command := '-NoProfile -NonInteractive -Command "' +
+    '$ErrorActionPreference = ''Stop''; ' +
+    'Import-Module -Name (Join-Path $PSHOME ''Modules\Microsoft.PowerShell.Security\Microsoft.PowerShell.Security.psd1''); ' +
+    '$sig = Microsoft.PowerShell.Security\Get-AuthenticodeSignature -LiteralPath ''' + FileName + '''; ' +
+    'if ($sig.Status -ne ''Valid'' -or $null -eq $sig.SignerCertificate -or ' +
+    '$sig.SignerCertificate.GetNameInfo([System.Security.Cryptography.X509Certificates.X509NameType]::SimpleName, $false) -cne ''Vizrt AG'') { exit 1 }"';
+  Result := Exec(ExpandConstant('{sys}\WindowsPowerShell\v1.0\powershell.exe'),
+    Command, '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+  if not Result then
+    Log('NDI Runtime: could not start signature verification: ' + SysErrorMessage(ResultCode))
+  else if ResultCode <> 0 then
+    begin
+      Log('NDI Runtime: signature verification failed, exit code ' + IntToStr(ResultCode));
+      Result := False;
+    end
+  else
+    Log('NDI Runtime: signature verified for Vizrt AG.');
+end;
+
 // Download here in silent mode; NextButtonClick is also called for silent installs.
 function PrepareToInstall(var NeedsRestart: Boolean): String;
 begin
@@ -324,8 +369,12 @@ begin
       if WantsNDIRuntime then
         begin
           Log('NDI Runtime: silent install requested, downloading.');
+          NDIRuntimeDownloaded := False;
           try
-            DownloadTemporaryFile(NDIRuntimeUrl, 'NDIRuntimeInstaller.exe', '', nil);
+            DownloadTemporaryFile(NDIRuntimeUrl, 'NDIRuntimeInstaller.exe', GetNDIRuntimeChecksum, nil);
+            Log('NDI Runtime: checksum verified.');
+            if not VerifyNDIRuntimeSignature then
+              RaiseException('NDI Runtime signature verification failed.');
             NDIRuntimeDownloaded := True;
           except
             Log('NDI Runtime download failed: ' + GetExceptionMessage);
@@ -349,12 +398,14 @@ begin
     begin
       NDIRuntimeDownloaded := False;
       DownloadPage.Clear;
-      // Empty SHA-256 on purpose: the upstream binary behind the redirect URL changes over time.
-      DownloadPage.Add(NDIRuntimeUrl, 'NDIRuntimeInstaller.exe', '');
       DownloadPage.Show;
       try
         try
+          DownloadPage.Add(NDIRuntimeUrl, 'NDIRuntimeInstaller.exe', GetNDIRuntimeChecksum);
           DownloadPage.Download;
+          Log('NDI Runtime: checksum verified.');
+          if not VerifyNDIRuntimeSignature then
+            RaiseException('NDI Runtime signature verification failed.');
           NDIRuntimeDownloaded := True;
         except
           if DownloadPage.AbortedByUser then
@@ -363,7 +414,7 @@ begin
             begin
               Log('NDI Runtime download failed: ' + GetExceptionMessage);
               DeleteFile(ExpandConstant('{tmp}\NDIRuntimeInstaller.exe'));
-              SuppressibleMsgBox('The NDI Runtime download failed. DistroAV will still be installed, but you must install the NDI Runtime manually from ' + NDIRuntimeUrl + ' (or https://ndi.video).', mbError, MB_OK, IDOK);
+              SuppressibleMsgBox('The NDI Runtime download or signature verification failed. DistroAV will still be installed, but you must install the NDI Runtime manually from ' + NDIRuntimeUrl + ' (or https://ndi.video).', mbError, MB_OK, IDOK);
             end;
         end;
       finally

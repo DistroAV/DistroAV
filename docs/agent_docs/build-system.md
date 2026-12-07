@@ -70,6 +70,28 @@ acceptance test" for the project's documented QA checklist), because the
 surface area (frame callbacks, Qt UI, NDI network I/O) isn't practically
 unit-testable without OBS + real/simulated NDI sources.
 
+The manually dispatched **Test Windows installer** workflow builds the branch's
+installer and runs `tools/test-installer-windows.ps1` on a fresh Windows runner.
+It checks a clean installation and a same-build reinstall, and uploads installer
+logs even if the test fails. The optional `install_ndi` input accepts the NDI
+Runtime license and enables the real runtime installation test. It does not test
+interactive setup, a cross-version upgrade, or plugin operation in OBS. GitHub
+requires the workflow to exist on the default branch before it can be dispatched;
+select the branch to test when running it.
+
+The Windows installer downloads the NDI Runtime checksum from
+`https://distroav.org/api/ndi-runtime/windows/sha256` and requires both a matching
+SHA-256 and a valid Windows Authenticode signature from `Vizrt AG` before
+executing it. The DistroAV backend refreshes the checksum hourly when the NDI
+Tools version changes and verifies that the runtime file version matches the Tools
+version before publishing; it does not verify the publisher signature. If the publisher
+identity changes, verify the new signer independently before updating the
+installer. A download, checksum, or signature failure leaves DistroAV installation
+unblocked; install the runtime manually from a trusted source in that case.
+Building the installer requires Inno Setup 6.3.0 or newer. This reduces exposure
+to temporary-file replacement, but does not guarantee protection on filesystems
+without persistent ACLs, remote temporary directories, or during debugging.
+
 ## Version bump
 
 `buildspec.json`'s `version` field is the single source of truth for the plugin

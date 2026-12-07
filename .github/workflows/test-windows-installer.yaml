@@ -1,0 +1,62 @@
+name: Test Windows installer
+
+on:
+  workflow_dispatch:
+    inputs:
+      install_ndi:
+        description: Accept the NDI Runtime license and test its installation
+        type: boolean
+        required: true
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  installer-test:
+    runs-on: windows-2022
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          submodules: recursive
+          persist-credentials: false
+
+      - name: Build plugin
+        uses: ./.github/actions/build-plugin
+        with:
+          target: x64
+          config: RelWithDebInfo
+
+      - name: Package installer
+        uses: ./.github/actions/package-plugin
+        with:
+          target: x64
+          config: RelWithDebInfo
+
+      - name: Test clean installation and reinstall
+        env:
+          TEMP: ${{ runner.temp }}
+          TMP: ${{ runner.temp }}
+          INSTALL_NDI: ${{ inputs.install_ndi }}
+        run: |
+          $installers = @(Get-ChildItem -Path release -Filter '*-windows-x64-Installer.exe' -File)
+          if ($installers.Count -ne 1) {
+            throw "Expected one Windows installer, found $($installers.Count)."
+          }
+          $testArgs = @{ Installer = $installers[0].FullName }
+          if ($env:INSTALL_NDI -eq 'true') {
+            $testArgs.AllowNdiInstall = $true
+          }
+          ./tools/test-installer-windows.ps1 @testArgs
+
+      - name: Upload installer test logs
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: windows-installer-test-logs
+          path: ${{ runner.temp }}/distroav-test-*/*.log
+          if-no-files-found: ignore
