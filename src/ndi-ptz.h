@@ -22,65 +22,33 @@
 
 #include "plugin-main.h"
 
-// PTZ commands for an NDI source's receiver.
+// PTZ for an NDI source.
 //
-// Any thread posts a command; only the source thread, which owns the
-// receiver, drains them and calls recv_ptz_*.
+// The PTZ Device API (below) is answered by a PTZ receiver of its own, a receiver that takes
+// metadata only and is kept by a thread of the device's, while the source's PTZ is switched on.
+// The commands the API's procs give are sent on it by the thread that called the proc. The
+// source's own receiver, and its thread, are not used: they have nothing to do with PTZ.
 struct ndi_ptz_t;
 
 ndi_ptz_t *ndi_ptz_create(obs_source_t *source);
 void ndi_ptz_destroy(ndi_ptz_t *p);
 
-enum class NdiPtzCmdKind {
-	PanTiltSpeed,
-	PanTiltAbs,
-	ZoomSpeed,
-	ZoomAbs,
-	FocusSpeed,
-	FocusAbs,
-	AutoFocus,
-	WbOnepush,
-	PresetStore,
-	PresetRecall,
-	Stop,
-	Count,
-};
-
-struct NdiPtzCmd {
-	NdiPtzCmdKind kind;
-	float a = 0.0f;
-	float b = 0.0f;
-	int slot = 0;
-};
-
-// Any thread. A later command of the same kind replaces an earlier one.
-// Stop replaces the pending pan/tilt, zoom and focus speeds with zero.
-void ndi_ptz_post(ndi_ptz_t *p, const NdiPtzCmd &cmd);
-
-// Atomic read: is there anything for the source thread to send?
-bool ndi_ptz_pending(const ndi_ptz_t *p);
-
-// Drops what is pending, for a receiver that is gone or does not do PTZ.
-void ndi_ptz_clear(ndi_ptz_t *p);
-
-// Source thread only. Sends and clears what is pending; returns how many.
-int ndi_ptz_drain(ndi_ptz_t *p, NDIlib_recv_instance_t recv);
-
 // PTZ Device API (obs-ptz's ptz-device-api.md), on the source's own
 // proc_handler and signal_handler.
 #define NDI_PTZ_API_MAJOR 0
-#define NDI_PTZ_API_MINOR 10
+#define NDI_PTZ_API_MINOR 12
 
 // Registers the procs and signals on the source. Call once, from create.
 void ndi_ptz_register(ndi_ptz_t *p);
 
-// From the source's update(): speed caps, inversion and the saved presets.
+// From the source's update(): speed caps, inversion, whether PTZ is on, and the NDI source to
+// control.
 void ndi_ptz_update_settings(ndi_ptz_t *p, obs_data_t *settings);
 
 // For get_defaults(): the settings of the device the source keeps.
 void ndi_ptz_get_defaults(obs_data_t *settings);
 
-// Source thread: whether the receiver can do PTZ has been seen again.
+// The PTZ receiver's thread: whether the camera can do PTZ has been seen again.
 // Announces a change as ptz_state_changed.
 void ndi_ptz_set_connected(ndi_ptz_t *p, bool supported);
 

@@ -43,9 +43,6 @@
 #define PROP_LATENCY "latency"
 #define PROP_AUDIO "ndi_audio"
 #define PROP_PTZ "ndi_ptz"
-#define PROP_PAN "ndi_pan"
-#define PROP_TILT "ndi_tilt"
-#define PROP_ZOOM "ndi_zoom"
 
 #define PROP_BW_UNDEFINED -1
 #define PROP_BW_HIGHEST 0
@@ -76,21 +73,6 @@
 #define PROP_LATENCY_LOW 1
 #define PROP_LATENCY_LOWEST 2
 
-typedef struct ptz_t {
-	bool enabled;
-	float pan;
-	float tilt;
-	float zoom;
-
-	ptz_t(bool enabled_ = false, float pan_ = 0.0f, float tilt_ = 0.0f, float zoom_ = 0.0f)
-		: enabled(enabled_),
-		  pan(pan_),
-		  tilt(tilt_),
-		  zoom(zoom_)
-	{
-	}
-} ptz_t;
-
 typedef struct ndi_source_config_t {
 	bool reset_ndi_receiver = true;
 	// Initialize value to true to ensure a receiver reset on OBS launch.
@@ -114,7 +96,6 @@ typedef struct ndi_source_config_t {
 	video_range_type yuv_range;
 	video_colorspace yuv_colorspace;
 	bool audio_enabled;
-	ptz_t ptz;
 	NDIlib_tally_t tally;
 } ndi_source_config_t;
 
@@ -320,20 +301,14 @@ obs_properties_t *ndi_source_getproperties(void *data)
 
 	obs_properties_add_bool(props, PROP_AUDIO, obs_module_text("NDIPlugin.SourceProps.Audio"));
 
-	obs_properties_t *group_ptz = obs_properties_create();
-	obs_properties_add_float_slider(group_ptz, PROP_PAN, obs_module_text("NDIPlugin.SourceProps.Pan"), -1.0, 1.0,
-					0.001);
-	obs_properties_add_float_slider(group_ptz, PROP_TILT, obs_module_text("NDIPlugin.SourceProps.Tilt"), -1.0, 1.0,
-					0.001);
-	obs_properties_add_float_slider(group_ptz, PROP_ZOOM, obs_module_text("NDIPlugin.SourceProps.Zoom"), 0.0, 1.0,
-					0.001);
+	// Switches the PTZ Device API of this source on and off; the PTZ itself is driven through that API
 	bool ptz_suppressed = ndi_ptz_suppressed(s->ptz_dev);
+	obs_property_t *ptz_enable =
+		obs_properties_add_bool(props, PROP_PTZ, obs_module_text("NDIPlugin.SourceProps.PTZ"));
+	obs_property_set_enabled(ptz_enable, !ptz_suppressed);
 	if (ptz_suppressed)
-		obs_properties_add_text(group_ptz, "ndi_ptz_suppressed",
+		obs_properties_add_text(props, "ndi_ptz_suppressed",
 					obs_module_text("NDIPlugin.SourceProps.PTZ.Suppressed"), OBS_TEXT_INFO);
-	obs_property_t *ptz_group = obs_properties_add_group(
-		props, PROP_PTZ, obs_module_text("NDIPlugin.SourceProps.PTZ"), OBS_GROUP_CHECKABLE, group_ptz);
-	obs_property_set_enabled(ptz_group, !ptz_suppressed);
 
 	obs_log(LOG_DEBUG, "-ndi_source_getproperties(…)");
 
@@ -433,7 +408,6 @@ void *ndi_source_thread(void *data)
 	obs_log(LOG_DEBUG, "'%s' +ndi_source_thread(…)", obs_source_name);
 
 	auto config = Config::Current();
-	ptz_t ptz;
 	NDIlib_tally_t tally;
 
 	obs_source_audio obs_audio_frame = {};
@@ -455,10 +429,6 @@ void *ndi_source_thread(void *data)
 
 	const auto web_control_poll_interval = std::chrono::seconds(1);
 	auto web_control_last_poll = std::chrono::steady_clock::time_point{};
-	const auto ptz_support_poll_interval = std::chrono::milliseconds(500);
-	auto ptz_support_last_poll = std::chrono::steady_clock::time_point{};
-	const auto ptz_support_poll_interval = std::chrono::milliseconds(500);
-	auto ptz_support_last_poll = std::chrono::steady_clock::time_point{};
 
 	//
 	// Main NDI receiver loop: BEGIN
@@ -643,7 +613,6 @@ void *ndi_source_thread(void *data)
 		// If not then micro-pause and restart the loop.
 		//
 		if (ndiLib->recv_get_no_connections(ndi_receiver) == 0) {
-			ndi_ptz_set_connected(s->ptz_dev, false);
 #if 0
 			obs_log(LOG_DEBUG,
 				"'%s' ndi_source_thread: No connection; sleep and restart loop",
@@ -663,24 +632,6 @@ void *ndi_source_thread(void *data)
 		if (now - web_control_last_poll >= web_control_poll_interval) {
 			web_control_last_poll = now;
 			update_web_control_url(s, ndi_receiver);
-		}
-
-		//
-		// Change PTZ: Realtime updated from Source settings UI
-		//
-		if (now - ptz_support_last_poll >= ptz_support_poll_interval) {
-			ptz_support_last_poll = now;
-			ndi_ptz_set_connected(s->ptz_dev, ndiLib->recv_ptz_is_supported(ndi_receiver));
-		}
-
-		if (ndi_ptz_pending(s->ptz_dev)) {
-			if (ndiLib->recv_ptz_is_supported(ndi_receiver)) {
-				int sent = ndi_ptz_drain(s->ptz_dev, ndi_receiver);
-				obs_log(LOG_DEBUG, "'%s' ndi_source_thread: ptz changed; Sent %d PTZ command(s)",
-					obs_source_name, sent);
-			} else {
-				ndi_ptz_clear(s->ptz_dev);
-			}
 		}
 
 		//
@@ -813,7 +764,6 @@ void *ndi_source_thread(void *data)
 		ndi_receiver = nullptr;
 	}
 
-	ndi_ptz_set_connected(s->ptz_dev, false);
 	obs_log(LOG_DEBUG, "'%s' -ndi_source_thread(…)", obs_source_name);
 
 	return nullptr;
@@ -1138,11 +1088,6 @@ void ndi_source_update(void *data, obs_data_t *settings)
 	s->config.audio_enabled = obs_data_get_bool(settings, PROP_AUDIO);
 	obs_source_set_audio_active(obs_source, s->config.audio_enabled);
 
-	bool ptz_enabled = obs_data_get_bool(settings, PROP_PTZ);
-	float pan = (float)obs_data_get_double(settings, PROP_PAN);
-	float tilt = (float)obs_data_get_double(settings, PROP_TILT);
-	float zoom = (float)obs_data_get_double(settings, PROP_ZOOM);
-	s->config.ptz = ptz_t(ptz_enabled, pan, tilt, zoom);
 	ndi_ptz_update_settings(s->ptz_dev, settings);
 
 	// Update tally status

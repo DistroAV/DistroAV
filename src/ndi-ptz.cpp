@@ -27,16 +27,42 @@
 #include <QTimer>
 
 #include <algorithm>
-#include <array>
 #include <atomic>
+#include <chrono>
 #include <cmath>
+#include <condition_variable>
 #include <functional>
 #include <mutex>
 #include <string>
+#include <thread>
 #include <vector>
 
 #define NDI_PTZ_PRESET_SLOTS 100
 #define NDI_PTZ_RECALL_ARRIVED_MS 3000
+// A focus speed of 1.0 goes this much of the focus range in a second, and a step is this often
+#define NDI_PTZ_FOCUS_RANGE_PER_SEC 1.0f
+#define NDI_PTZ_FOCUS_STEP_MS 50
+
+// What can be said to the camera. Each kind maps onto one recv_ptz_* call
+enum class NdiPtzCmdKind {
+	PanTiltSpeed,
+	PanTiltAbs,
+	ZoomSpeed,
+	ZoomAbs,
+	FocusAbs,
+	AutoFocus,
+	WbOnepush,
+	PresetStore,
+	PresetRecall,
+	Stop,
+};
+
+struct NdiPtzCmd {
+	NdiPtzCmdKind kind;
+	float a = 0.0f;
+	float b = 0.0f;
+	int slot = 0;
+};
 
 struct ndi_preset_t {
 	int slot;
@@ -47,11 +73,25 @@ struct ndi_preset_t {
 struct ndi_ptz_t {
 	obs_source_t *source;
 
-	// The command slot: any thread posts, the source thread drains
+	// The PTZ receiver: a receiver of its own that takes metadata only, kept by recv_thread. A
+	// command is sent on it by the thread that calls the proc, which NDI allows: its recv calls are
+	// thread safe and only queue what they send. Held while one is sent, and while the receiver or
+	// the priority changes, so that a command that raced a PTZ Device filter being added cannot
+	// land after the stop. Never held while a signal is sent
 	std::mutex lock;
-	std::array<NdiPtzCmd, (size_t)NdiPtzCmdKind::Count> slot;
-	std::array<bool, (size_t)NdiPtzCmdKind::Count> present;
-	std::atomic<bool> pending;
+	NDIlib_recv_instance_t recv = nullptr;
+	// A stop that had no camera to go to, sent when there is one; under lock
+	bool stop_owed = false;
+
+	// What recv_thread is asked to keep, under cfg_lock; it waits here until there is a source to
+	// connect to. A change of any of it raises cfg_generation
+	std::thread thread;
+	std::mutex cfg_lock;
+	std::condition_variable cfg_cv;
+	bool stopping = false;
+	unsigned cfg_generation = 0;
+	std::string ndi_source_name;
+	std::string recv_name;
 
 	// The receiver can do PTZ
 	std::atomic<bool> connected{false};
@@ -86,6 +126,17 @@ struct ndi_ptz_t {
 	std::mutex move_lock;
 	float speed_now[4] = {0.0f, 0.0f, 0.0f, 0.0f};
 
+	// Focus speed, done as steps of an absolute focus: the camera is not known to take NDI's focus
+	// speed, and NDI does not say where its focus is, so the position is worked out here.
+	// All under focus_lock; focus_speed is NDI's (+1.0 is inwards, toward 1.0), and the position
+	// is NDI's (0.0 is infinity)
+	std::mutex focus_lock;
+	std::condition_variable focus_cv;
+	std::thread focus_thread;
+	float focus_speed = 0.0f;
+	float focus_pos = 0.5f;
+	bool focus_stopping = false;
+
 	// The state as last announced, for ptz_get_state from any thread
 	std::mutex state_lock;
 	obs_data_t *state = nullptr;
@@ -99,6 +150,10 @@ static void rebuild_state(ndi_ptz_t *p);
 static void announce_presence(ndi_ptz_t *p);
 static void queue_announce(ndi_ptz_t *p);
 static void devices_changed(ndi_ptz_t *p);
+static void recv_thread(ndi_ptz_t *p);
+static void focus_thread(ndi_ptz_t *p);
+static void post_cmd(ndi_ptz_t *p, const NdiPtzCmd &cmd);
+static std::string recv_name_for(obs_source_t *source);
 
 // A filter on this source that is a device of the API's major version
 static bool is_device_here(const ndi_ptz_t *p, obs_source_t *device)
@@ -157,8 +212,7 @@ ndi_ptz_t *ndi_ptz_create(obs_source_t *source)
 {
 	auto p = new ndi_ptz_t();
 	p->source = source;
-	p->present.fill(false);
-	p->pending = false;
+	p->recv_name = recv_name_for(source);
 	ndi_ptz_register(p);
 	{
 		std::lock_guard<std::mutex> guard(live_lock);
@@ -169,6 +223,8 @@ ndi_ptz_t *ndi_ptz_create(obs_source_t *source)
 	signal_handler_connect(global, "ptz_device_remove", on_device_removed, p);
 	rebuild_state(p);
 	queue_announce(p);
+	p->thread = std::thread(recv_thread, p);
+	p->focus_thread = std::thread(focus_thread, p);
 	return p;
 }
 
@@ -183,6 +239,19 @@ void ndi_ptz_destroy(ndi_ptz_t *p)
 	}
 	signal_handler_disconnect(obs_get_signal_handler(), "ptz_device_add", on_device_added, p);
 	signal_handler_disconnect(obs_get_signal_handler(), "ptz_device_remove", on_device_removed, p);
+	{
+		std::lock_guard<std::mutex> guard(p->cfg_lock);
+		p->stopping = true;
+	}
+	p->cfg_cv.notify_all();
+	// Not under live_lock: the thread tells of the camera going, which takes it
+	{
+		std::lock_guard<std::mutex> guard(p->focus_lock);
+		p->focus_stopping = true;
+	}
+	p->focus_cv.notify_all();
+	p->focus_thread.join();
+	p->thread.join();
 	if (p->state)
 		obs_data_release(p->state);
 	delete p;
@@ -193,105 +262,208 @@ bool ndi_ptz_suppressed(const ndi_ptz_t *p)
 	return p->suppressed.load(std::memory_order_relaxed);
 }
 
-static void set_locked(ndi_ptz_t *p, const NdiPtzCmd &cmd)
+// Sends one command on the PTZ receiver; with p->lock held and a receiver that does PTZ
+static void send_locked(ndi_ptz_t *p, const NdiPtzCmd &c)
 {
-	auto i = (size_t)cmd.kind;
-	p->slot[i] = cmd;
-	p->present[i] = true;
+	NDIlib_recv_instance_t recv = p->recv;
+	switch (c.kind) {
+	case NdiPtzCmdKind::PanTiltSpeed:
+		ndiLib->recv_ptz_pan_tilt_speed(recv, c.a, c.b);
+		break;
+	case NdiPtzCmdKind::PanTiltAbs:
+		ndiLib->recv_ptz_pan_tilt(recv, c.a, c.b);
+		break;
+	case NdiPtzCmdKind::ZoomSpeed:
+		ndiLib->recv_ptz_zoom_speed(recv, c.a);
+		break;
+	case NdiPtzCmdKind::ZoomAbs:
+		ndiLib->recv_ptz_zoom(recv, c.a);
+		break;
+	case NdiPtzCmdKind::FocusAbs: {
+		bool sent = ndiLib->recv_ptz_focus(recv, c.a);
+		obs_log(LOG_DEBUG, "'%s' PTZ focus position %f sent=%d", obs_source_get_name(p->source), c.a, sent);
+		break;
+	}
+	case NdiPtzCmdKind::AutoFocus: {
+		bool sent = ndiLib->recv_ptz_auto_focus(recv);
+		obs_log(LOG_DEBUG, "'%s' PTZ auto focus sent=%d", obs_source_get_name(p->source), sent);
+		break;
+	}
+	case NdiPtzCmdKind::WbOnepush:
+		ndiLib->recv_ptz_white_balance_oneshot(recv);
+		break;
+	case NdiPtzCmdKind::PresetStore:
+		ndiLib->recv_ptz_store_preset(recv, c.slot);
+		break;
+	case NdiPtzCmdKind::PresetRecall:
+		ndiLib->recv_ptz_recall_preset(recv, c.slot, 1.0f);
+		break;
+	case NdiPtzCmdKind::Stop:
+		// NDI has no one stop: each of the speeds is set to nothing. Focus is not one of
+		// them: it is stepped by focus_thread, which proc_stop has stop
+		ndiLib->recv_ptz_pan_tilt_speed(recv, 0.0f, 0.0f);
+		ndiLib->recv_ptz_zoom_speed(recv, 0.0f);
+		break;
+	}
 }
 
-void ndi_ptz_post(ndi_ptz_t *p, const NdiPtzCmd &cmd)
+static bool can_send_locked(const ndi_ptz_t *p)
+{
+	return p->recv && p->connected.load();
+}
+
+// Any thread. The command goes to the camera now, from this thread
+static void post_cmd(ndi_ptz_t *p, const NdiPtzCmd &cmd)
 {
 	std::lock_guard<std::mutex> guard(p->lock);
-	// Decided here, under the lock that drops the slot when a device arrives, so a command that raced
-	// the filter being added cannot land after the stop
+	// Decided under the lock that sends the stop when a device arrives
 	if (p->suppressed.load())
 		return;
-	if (cmd.kind == NdiPtzCmdKind::Stop) {
-		set_locked(p, {NdiPtzCmdKind::PanTiltSpeed});
-		set_locked(p, {NdiPtzCmdKind::ZoomSpeed});
-		set_locked(p, {NdiPtzCmdKind::FocusSpeed});
-	} else {
-		set_locked(p, cmd);
-	}
-	p->pending.store(true, std::memory_order_release);
-}
-
-bool ndi_ptz_pending(const ndi_ptz_t *p)
-{
-	return p->pending.load(std::memory_order_acquire);
-}
-
-void ndi_ptz_clear(ndi_ptz_t *p)
-{
-	std::lock_guard<std::mutex> guard(p->lock);
-	bool any = false;
-	for (size_t i = 0; i < p->present.size(); i++) {
-		const NdiPtzCmd &c = p->slot[i];
-		bool is_stop = (c.kind == NdiPtzCmdKind::PanTiltSpeed || c.kind == NdiPtzCmdKind::ZoomSpeed ||
-				c.kind == NdiPtzCmdKind::FocusSpeed) &&
-			       c.a == 0.0f && c.b == 0.0f;
+	if (!can_send_locked(p)) {
 		// A move is not worth sending to a camera that is back later, but a stop is
-		p->present[i] = p->present[i] && is_stop;
-		any = any || p->present[i];
+		if (cmd.kind == NdiPtzCmdKind::Stop)
+			p->stop_owed = true;
+		return;
 	}
-	p->pending.store(any, std::memory_order_release);
+	send_locked(p, cmd);
 }
 
-int ndi_ptz_drain(ndi_ptz_t *p, NDIlib_recv_instance_t recv)
+// Focus speed is done as steps of an absolute focus. The thread is idle until a speed is asked for,
+// and goes on for as long as it is held; the camera is sent no speed command at all
+static void focus_thread(ndi_ptz_t *p)
 {
-	std::array<NdiPtzCmd, (size_t)NdiPtzCmdKind::Count> cmds;
-	std::array<bool, (size_t)NdiPtzCmdKind::Count> present;
-	{
-		std::lock_guard<std::mutex> guard(p->lock);
-		cmds = p->slot;
-		present = p->present;
-		p->present.fill(false);
-		p->pending.store(false, std::memory_order_release);
-	}
-
-	int sent = 0;
-	for (size_t i = 0; i < cmds.size(); i++) {
-		if (!present[i])
-			continue;
-		const NdiPtzCmd &c = cmds[i];
-		switch (c.kind) {
-		case NdiPtzCmdKind::PanTiltSpeed:
-			ndiLib->recv_ptz_pan_tilt_speed(recv, c.a, c.b);
-			break;
-		case NdiPtzCmdKind::PanTiltAbs:
-			ndiLib->recv_ptz_pan_tilt(recv, c.a, c.b);
-			break;
-		case NdiPtzCmdKind::ZoomSpeed:
-			ndiLib->recv_ptz_zoom_speed(recv, c.a);
-			break;
-		case NdiPtzCmdKind::ZoomAbs:
-			ndiLib->recv_ptz_zoom(recv, c.a);
-			break;
-		case NdiPtzCmdKind::FocusSpeed:
-			ndiLib->recv_ptz_focus_speed(recv, c.a);
-			break;
-		case NdiPtzCmdKind::FocusAbs:
-			ndiLib->recv_ptz_focus(recv, c.a);
-			break;
-		case NdiPtzCmdKind::AutoFocus:
-			ndiLib->recv_ptz_auto_focus(recv);
-			break;
-		case NdiPtzCmdKind::WbOnepush:
-			ndiLib->recv_ptz_white_balance_oneshot(recv);
-			break;
-		case NdiPtzCmdKind::PresetStore:
-			ndiLib->recv_ptz_store_preset(recv, c.slot);
-			break;
-		case NdiPtzCmdKind::PresetRecall:
-			ndiLib->recv_ptz_recall_preset(recv, c.slot, 1.0f);
-			break;
-		default:
+	const auto step = std::chrono::milliseconds(NDI_PTZ_FOCUS_STEP_MS);
+	std::unique_lock<std::mutex> guard(p->focus_lock);
+	while (!p->focus_stopping) {
+		const float speed = p->focus_speed;
+		auto changed = [p, speed] {
+			return p->focus_stopping || p->focus_speed != speed;
+		};
+		if (speed == 0.0f) {
+			p->focus_cv.wait(guard, changed);
 			continue;
 		}
-		sent++;
+		float pos =
+			std::clamp(p->focus_pos + speed * NDI_PTZ_FOCUS_RANGE_PER_SEC * NDI_PTZ_FOCUS_STEP_MS / 1000.0f,
+				   0.0f, 1.0f);
+		bool at_end = pos == p->focus_pos;
+		p->focus_pos = pos;
+		if (at_end) {
+			// Nothing to send until the speed changes
+			p->focus_cv.wait(guard, changed);
+			continue;
+		}
+		// Not held while sending: a send takes the lock of the PTZ receiver
+		guard.unlock();
+		post_cmd(p, {NdiPtzCmdKind::FocusAbs, pos});
+		guard.lock();
+		p->focus_cv.wait_for(guard, step, changed);
 	}
-	return sent;
+}
+
+// Sets the focus speed, NDI's, for focus_thread; 0.0 ends the move
+static void set_focus_speed(ndi_ptz_t *p, float ndi_speed)
+{
+	{
+		std::lock_guard<std::mutex> guard(p->focus_lock);
+		p->focus_speed = ndi_speed;
+	}
+	p->focus_cv.notify_all();
+}
+
+//
+// The PTZ receiver
+//
+
+static std::string recv_name_for(obs_source_t *source)
+{
+	return std::string(PLUGIN_NAME) + " '" + obs_source_get_name(source) + "' PTZ";
+}
+
+// The thread that keeps the PTZ receiver: it makes one while the PTZ is on and there is a source to
+// connect to, follows what the camera says of whether it does PTZ, and lets it go when asked
+static void recv_thread(ndi_ptz_t *p)
+{
+	for (;;) {
+		std::string source_name, name;
+		unsigned generation;
+		{
+			std::unique_lock<std::mutex> guard(p->cfg_lock);
+			p->cfg_cv.wait(guard, [p]() {
+				return p->stopping || (p->enabled.load() && !p->ndi_source_name.empty());
+			});
+			if (p->stopping)
+				return;
+			source_name = p->ndi_source_name;
+			name = p->recv_name;
+			generation = p->cfg_generation;
+		}
+		// What this thread is to look at again: asked to stop, or to keep another receiver
+		auto changed = [p, generation]() {
+			std::lock_guard<std::mutex> guard(p->cfg_lock);
+			return p->stopping || p->cfg_generation != generation || !p->enabled.load();
+		};
+
+		NDIlib_recv_create_v3_t desc;
+		desc.source_to_connect_to.p_ndi_name = source_name.c_str();
+		desc.p_ndi_recv_name = name.c_str();
+		desc.color_format = NDIlib_recv_color_format_fastest;
+		desc.bandwidth = NDIlib_recv_bandwidth_metadata_only;
+		desc.allow_video_fields = false;
+		NDIlib_recv_instance_t recv = ndiLib->recv_create_v3(&desc);
+		if (!recv) {
+			obs_log(LOG_ERROR, "ERR-407 - Error creating the NDI PTZ Receiver '%s' set for '%s'",
+				source_name.c_str(), obs_source_get_name(p->source));
+			// Tried again when something changes, or after a while
+			std::unique_lock<std::mutex> guard(p->cfg_lock);
+			p->cfg_cv.wait_for(guard, std::chrono::seconds(5), [p, generation]() {
+				return p->stopping || p->cfg_generation != generation;
+			});
+			continue;
+		}
+		obs_log(LOG_DEBUG, "'%s' PTZ receiver: connecting to '%s'", obs_source_get_name(p->source),
+			source_name.c_str());
+		{
+			std::lock_guard<std::mutex> guard(p->lock);
+			p->recv = recv;
+		}
+
+		bool supported = false;
+		bool stopping = false;
+		while (!(stopping = changed())) {
+			// Metadata only, and nothing here wants it; the wait is for NDI's own status changes
+			NDIlib_metadata_frame_t metadata;
+			if (ndiLib->recv_capture_v3(recv, nullptr, nullptr, &metadata, 250) ==
+			    NDIlib_frame_type_metadata)
+				ndiLib->recv_free_metadata(recv, &metadata);
+
+			bool now = ndiLib->recv_get_no_connections(recv) > 0 && ndiLib->recv_ptz_is_supported(recv);
+			if (now == supported)
+				continue;
+			supported = now;
+			if (supported) {
+				// A stop that came while there was no camera, so it is not left moving. Sent
+				// before the device says it is connected: a move that follows is not then
+				// undone by it
+				std::lock_guard<std::mutex> guard(p->lock);
+				if (p->stop_owed && !p->suppressed.load())
+					send_locked(p, {NdiPtzCmdKind::Stop});
+				p->stop_owed = false;
+			}
+			ndi_ptz_set_connected(p, supported);
+		}
+
+		{
+			std::lock_guard<std::mutex> guard(p->lock);
+			p->recv = nullptr;
+		}
+		// What was sent last goes out on the connection, which dies with the receiver; a stop must not
+		// be lost to that
+		if (supported)
+			std::this_thread::sleep_for(std::chrono::milliseconds(100));
+		ndiLib->recv_destroy(recv);
+		ndi_ptz_set_connected(p, false);
+	}
 }
 
 //
@@ -393,6 +565,13 @@ void ndi_ptz_source_renamed(ndi_ptz_t *p)
 	std::lock_guard<std::mutex> guard(live_lock);
 	if (std::find(live.begin(), live.end(), p) == live.end())
 		return;
+	{
+		// The receiver is named for the source, so it is made again with the new name
+		std::lock_guard<std::mutex> cfg(p->cfg_lock);
+		p->recv_name = recv_name_for(p->source);
+		p->cfg_generation++;
+	}
+	p->cfg_cv.notify_all();
 	OBSDataAutoRelease changed = obs_data_create();
 	obs_data_set_string(changed, "source", obs_source_get_name(p->source));
 	announce(p, changed);
@@ -444,9 +623,9 @@ static float speed(const ndi_ptz_t *p, double v, int axis)
 {
 	float limit = p->speed_max[axis].load();
 	float s = clamp_to(v, -(double)limit, (double)limit);
-	// The API's speed is the way the position goes. NDI's pan speed is -1.0 for right, and
-	// its focus speed is -1.0 for further, which is the way the position goes down
-	if (axis == AXIS_PAN || axis == AXIS_FOCUS)
+	// The API's speed is the way the position goes. NDI's pan speed is -1.0 for right, which is
+	// the way the position goes down. Its focus is the API's: 1.0 is near, as the speed goes in
+	if (axis == AXIS_PAN)
 		s = -s;
 	return p->invert[axis].load() ? -s : s;
 }
@@ -467,8 +646,9 @@ static void proc_stop(void *data, calldata_t *)
 		for (float &s : p->speed_now)
 			s = 0.0f;
 	}
-	// Even with no PTZ yet: a stop is kept for a camera that is back (see ndi_ptz_clear())
-	ndi_ptz_post(p, {NdiPtzCmdKind::Stop});
+	set_focus_speed(p, 0.0f);
+	// Even with no PTZ yet: a stop is kept for a camera that is back (see post_cmd())
+	post_cmd(p, {NdiPtzCmdKind::Stop});
 }
 
 static void proc_move(void *data, calldata_t *cd)
@@ -492,12 +672,16 @@ static void proc_move(void *data, calldata_t *cd)
 		p->recall_generation++;
 	// NDI's one command for pan and tilt has both, so an axis left out is sent as it was
 	if (given[AXIS_PAN] || given[AXIS_TILT])
-		ndi_ptz_post(p, {NdiPtzCmdKind::PanTiltSpeed, speed(p, p->speed_now[AXIS_PAN], AXIS_PAN),
-				 speed(p, p->speed_now[AXIS_TILT], AXIS_TILT)});
+		post_cmd(p, {NdiPtzCmdKind::PanTiltSpeed, speed(p, p->speed_now[AXIS_PAN], AXIS_PAN),
+			     speed(p, p->speed_now[AXIS_TILT], AXIS_TILT)});
 	if (given[AXIS_ZOOM])
-		ndi_ptz_post(p, {NdiPtzCmdKind::ZoomSpeed, speed(p, p->speed_now[AXIS_ZOOM], AXIS_ZOOM)});
-	if (given[AXIS_FOCUS])
-		ndi_ptz_post(p, {NdiPtzCmdKind::FocusSpeed, speed(p, p->speed_now[AXIS_FOCUS], AXIS_FOCUS)});
+		post_cmd(p, {NdiPtzCmdKind::ZoomSpeed, speed(p, p->speed_now[AXIS_ZOOM], AXIS_ZOOM)});
+	if (given[AXIS_FOCUS]) {
+		float sent = speed(p, p->speed_now[AXIS_FOCUS], AXIS_FOCUS);
+		obs_log(LOG_DEBUG, "'%s' ptz_move focus=%f; as NDI focus speed=%f", obs_source_get_name(p->source),
+			p->speed_now[AXIS_FOCUS], sent);
+		set_focus_speed(p, sent);
+	}
 }
 
 static void proc_move_abs(void *data, calldata_t *cd)
@@ -510,17 +694,25 @@ static void proc_move_abs(void *data, calldata_t *cd)
 	bool has_pan = get_float(cd, "pan", &pan);
 	bool has_tilt = get_float(cd, "tilt", &tilt);
 	if (has_pan && has_tilt)
-		ndi_ptz_post(p, {NdiPtzCmdKind::PanTiltAbs, clamp_to(pan, -1.0, 1.0), clamp_to(tilt, -1.0, 1.0)});
+		post_cmd(p, {NdiPtzCmdKind::PanTiltAbs, clamp_to(pan, -1.0, 1.0), clamp_to(tilt, -1.0, 1.0)});
 	else if (has_pan || has_tilt)
 		// The other axis stays where it is, which the API has a device take from its state,
 		// and NDI says nothing of where the camera is: neither moves
 		obs_log(LOG_DEBUG, "ptz_move_abs: one of pan and tilt alone, with no position known for the other");
-	// NDI's zoom 0.0 is zoomed in where the API's is wide, and its focus 0.0 is infinity
-	// where the API's is near
+	// NDI's zoom 0.0 is zoomed in where the API's is wide
 	if (get_float(cd, "zoom", &zoom))
-		ndi_ptz_post(p, {NdiPtzCmdKind::ZoomAbs, 1.0f - clamp_to(zoom, 0.0, 1.0)});
-	if (get_float(cd, "focus", &focus))
-		ndi_ptz_post(p, {NdiPtzCmdKind::FocusAbs, 1.0f - clamp_to(focus, 0.0, 1.0)});
+		post_cmd(p, {NdiPtzCmdKind::ZoomAbs, 1.0f - clamp_to(zoom, 0.0, 1.0)});
+	if (get_float(cd, "focus", &focus)) {
+		// NDI's 0.0 is infinity and 1.0 as close as it can: the API's focus is the same
+		float pos = clamp_to(focus, 0.0, 1.0);
+		{
+			std::lock_guard<std::mutex> guard(p->focus_lock);
+			p->focus_speed = 0.0f;
+			p->focus_pos = pos;
+		}
+		p->focus_cv.notify_all();
+		post_cmd(p, {NdiPtzCmdKind::FocusAbs, pos});
+	}
 }
 
 static void proc_trigger(void *data, calldata_t *cd)
@@ -530,7 +722,7 @@ static void proc_trigger(void *data, calldata_t *cd)
 		return;
 	const char *name = calldata_string(cd, "name");
 	if (name && strcmp(name, "wb_onepush") == 0 && device_active(p))
-		ndi_ptz_post(p, {NdiPtzCmdKind::WbOnepush});
+		post_cmd(p, {NdiPtzCmdKind::WbOnepush});
 	else
 		obs_log(LOG_DEBUG, "ptz_trigger '%s' is not one this device does", name ? name : "");
 }
@@ -582,7 +774,7 @@ static void proc_request_state(void *data, calldata_t *cd)
 	bool on = obs_data_get_bool(state, "focus_af_enabled");
 	// NDI can only turn autofocus on: a manual focus command turns it off
 	if (on)
-		ndi_ptz_post(p, {NdiPtzCmdKind::AutoFocus});
+		post_cmd(p, {NdiPtzCmdKind::AutoFocus});
 	p->af_enabled = on;
 	p->af_known = true;
 	OBSDataAutoRelease changed = obs_data_create();
@@ -595,6 +787,76 @@ static void proc_get_camera_report(void *data, calldata_t *cd)
 	if (off(static_cast<ndi_ptz_t *>(data)))
 		return;
 	calldata_set_string(cd, "report", "");
+}
+
+//
+// Settings of the device: what a controller shows and edits of it, in place of the settings of the
+// source, which has many that are none of the device's
+//
+
+static const char *const speed_max_keys[4] = {"pan_speed_max", "tilt_speed_max", "zoom_speed_max", "focus_speed_max"};
+static const char *const invert_keys[4] = {"pan_invert", "tilt_invert", "zoom_invert", "focus_invert"};
+static const char *const axis_texts[4] = {"NDIPlugin.PTZ.Pan", "NDIPlugin.PTZ.Tilt", "NDIPlugin.PTZ.Zoom",
+					  "NDIPlugin.PTZ.Focus"};
+
+static void proc_get_properties(void *data, calldata_t *cd)
+{
+	if (off(static_cast<ndi_ptz_t *>(data)))
+		return;
+	obs_properties_t *props = obs_properties_create();
+	obs_properties_t *general = obs_properties_create();
+	for (int i = 0; i < 4; i++) {
+		std::string speed_text =
+			std::string(obs_module_text(axis_texts[i])) + " " + obs_module_text("NDIPlugin.PTZ.SpeedMax");
+		std::string invert_text =
+			std::string(obs_module_text(axis_texts[i])) + " " + obs_module_text("NDIPlugin.PTZ.Invert");
+		obs_properties_add_float_slider(general, speed_max_keys[i], speed_text.c_str(), 0.1, 1.0, 1.0 / 1024);
+		obs_properties_add_bool(general, invert_keys[i], invert_text.c_str());
+	}
+	obs_properties_add_group(props, "general", obs_module_text("NDIPlugin.PTZ.CameraSettings"), OBS_GROUP_NORMAL,
+				 general);
+	// New, and the caller's to destroy
+	calldata_set_ptr(cd, "return", props);
+}
+
+static void proc_get_settings(void *data, calldata_t *cd)
+{
+	auto p = static_cast<ndi_ptz_t *>(data);
+	if (off(p))
+		return;
+	obs_data_t *settings = obs_data_create();
+	for (int i = 0; i < 4; i++) {
+		obs_data_set_double(settings, speed_max_keys[i], p->speed_max[i].load());
+		obs_data_set_bool(settings, invert_keys[i], p->invert[i].load());
+	}
+	// A new reference, which the caller releases
+	calldata_set_ptr(cd, "return", settings);
+}
+
+static void proc_update_settings(void *data, calldata_t *cd)
+{
+	auto p = static_cast<ndi_ptz_t *>(data);
+	if (off(p))
+		return;
+	auto changes = static_cast<obs_data_t *>(calldata_ptr(cd, "settings"));
+	if (!changes)
+		return;
+	// Only the device's own: the rest is the source's. They are kept in its settings, and
+	// ndi_ptz_update_settings() applies them when the source updates, as it does for any change
+	OBSDataAutoRelease own = obs_data_create();
+	bool any = false;
+	for (int i = 0; i < 4; i++) {
+		if (obs_data_has_user_value(changes, speed_max_keys[i])) {
+			obs_data_set_double(own, speed_max_keys[i], obs_data_get_double(changes, speed_max_keys[i]));
+			any = true;
+		}
+		if (obs_data_has_user_value(changes, invert_keys[i])) {
+			obs_data_set_bool(own, invert_keys[i], obs_data_get_bool(changes, invert_keys[i]));
+			any = true;
+		}
+	}
+	if (any)
+		obs_source_update(p->source, own);
 }
 
 //
@@ -681,14 +943,10 @@ static void devices_changed(ndi_ptz_t *p)
 		if (p->suppressed.exchange(active) == active)
 			return;
 		if (active) {
-			// Drop what was waiting, and stop what is moving once, so the camera does not drift
-			p->present.fill(false);
-			if (p->connected.load()) {
-				set_locked(p, {NdiPtzCmdKind::PanTiltSpeed});
-				set_locked(p, {NdiPtzCmdKind::ZoomSpeed});
-				set_locked(p, {NdiPtzCmdKind::FocusSpeed});
-			}
-			p->pending.store(p->connected.load(), std::memory_order_release);
+			// Stop what is moving once, so the camera does not drift; nothing is waiting to be
+			// sent after it, as commands are sent when posted
+			if (can_send_locked(p))
+				send_locked(p, {NdiPtzCmdKind::Stop});
 		}
 	}
 	obs_log(LOG_INFO, "'%s' PTZ device filter %s; NDI PTZ %s", obs_source_get_name(p->source),
@@ -759,7 +1017,7 @@ static void proc_preset_save(void *data, calldata_t *cd)
 	int slot = preset_slot(calldata_string(cd, "id"));
 	if (slot < 0 || !device_active(p))
 		return;
-	ndi_ptz_post(p, {NdiPtzCmdKind::PresetStore, 0.0f, 0.0f, slot});
+	post_cmd(p, {NdiPtzCmdKind::PresetStore, 0.0f, 0.0f, slot});
 }
 
 static void proc_preset_recall(void *data, calldata_t *cd)
@@ -770,7 +1028,7 @@ static void proc_preset_recall(void *data, calldata_t *cd)
 	int slot = preset_slot(calldata_string(cd, "id"));
 	if (slot < 0 || !device_active(p))
 		return;
-	ndi_ptz_post(p, {NdiPtzCmdKind::PresetRecall, 0.0f, 0.0f, slot});
+	post_cmd(p, {NdiPtzCmdKind::PresetRecall, 0.0f, 0.0f, slot});
 
 	// NDI says nothing of the camera arriving, so, as the API says of a device without
 	// move_completion, it is taken to have after a fixed time, unless a newer recall or a
@@ -820,7 +1078,7 @@ static void proc_preset_create(void *data, calldata_t *cd)
 
 	const char *name = calldata_string(cd, "name");
 	p->presets.push_back({slot, name ? name : "", ""});
-	ndi_ptz_post(p, {NdiPtzCmdKind::PresetStore, 0.0f, 0.0f, slot});
+	post_cmd(p, {NdiPtzCmdKind::PresetStore, 0.0f, 0.0f, slot});
 	persist_presets(p);
 
 	std::string id = preset_id(slot);
@@ -932,6 +1190,7 @@ static const char *const signal_decls[] = {
 	"void ptz_preset_recalled(ptr source, string id)",
 	"void ptz_preset_list_reset(ptr source)",
 	"void ptz_preset_create_done(ptr source, string request, string id)",
+	"void ptz_settings_changed(ptr source)",
 };
 
 // "void ptz_preset_recall(string id)" is named "ptz_preset_recall"
@@ -995,6 +1254,9 @@ static const std::vector<proc_def_t> &proc_defs()
 		{"void ptz_preset_update(string id, ptr changes)", proc_preset_update, "any", "control"},
 		{"void ptz_preset_move(string id, int index)", proc_preset_move, "any", "control"},
 		{"void ptz_preset_refresh()", proc_preset_refresh, "any", "control"},
+		{"ptr ptz_get_properties()", proc_get_properties, "any", "read"},
+		{"ptr ptz_get_settings()", proc_get_settings, "any", "read"},
+		{"void ptz_update_settings(ptr settings)", proc_update_settings, "any", "control"},
 	};
 	return defs;
 }
@@ -1029,24 +1291,37 @@ void ndi_ptz_get_defaults(obs_data_t *settings)
 
 void ndi_ptz_update_settings(ndi_ptz_t *p, obs_data_t *settings)
 {
-	const char *caps[4] = {"pan_speed_max", "tilt_speed_max", "zoom_speed_max", "focus_speed_max"};
+	bool changed = false;
 	for (int i = 0; i < 4; i++) {
-		double cap = obs_data_get_double(settings, caps[i]);
+		double cap = obs_data_get_double(settings, speed_max_keys[i]);
 		// The one cap of pan and tilt of an older version is both caps, when neither is set
 		if ((i == AXIS_PAN || i == AXIS_TILT) && obs_data_has_user_value(settings, "pantilt_speed_max") &&
-		    !obs_data_has_user_value(settings, caps[i]))
+		    !obs_data_has_user_value(settings, speed_max_keys[i]))
 			cap = obs_data_get_double(settings, "pantilt_speed_max");
-		p->speed_max[i] = clamp_to(cap, 0.1, 1.0);
+		float new_cap = clamp_to(cap, 0.1, 1.0);
+		if (p->speed_max[i].exchange(new_cap) != new_cap)
+			changed = true;
+		bool invert = obs_data_get_bool(settings, invert_keys[i]);
+		if (p->invert[i].exchange(invert) != invert)
+			changed = true;
 	}
-	const char *inverts[4] = {"pan_invert", "tilt_invert", "zoom_invert", "focus_invert"};
-	for (int i = 0; i < 4; i++)
-		p->invert[i] = obs_data_get_bool(settings, inverts[i]);
 
 	bool enabled = obs_data_get_bool(settings, "ndi_ptz");
-	if (p->enabled.exchange(enabled) != enabled) {
-		// What was moving is stopped, so the camera does not drift
-		if (!enabled)
-			ndi_ptz_post(p, {NdiPtzCmdKind::Stop});
-		queue_announce(p);
+	std::string source_name = obs_data_get_string(settings, "ndi_source_name");
+	bool enabled_changed = p->enabled.exchange(enabled) != enabled;
+	// What was moving is stopped, so the camera does not drift. Before the receiver is let go
+	if (enabled_changed && !enabled)
+		post_cmd(p, {NdiPtzCmdKind::Stop});
+	{
+		std::lock_guard<std::mutex> guard(p->cfg_lock);
+		if (enabled_changed || source_name != p->ndi_source_name)
+			p->cfg_generation++;
+		p->ndi_source_name = source_name;
 	}
+	p->cfg_cv.notify_all();
+	if (enabled_changed)
+		queue_announce(p);
+	// Not for the other settings of the source, which a preset's saving and a rename change as well
+	if (changed)
+		emit_signal(p, "ptz_settings_changed", nullptr);
 }
