@@ -98,6 +98,8 @@ struct ndi_ptz_t {
 
 	// The source's PTZ is switched on, by its "ndi_ptz" setting
 	std::atomic<bool> enabled{false};
+	// OBS has said "remove" of the source: it can be held on to for a while yet, but is not used
+	std::atomic<bool> removed{false};
 	// This device has said ptz_device_add and not ptz_device_remove; under live_lock
 	bool announced = false;
 
@@ -128,13 +130,16 @@ struct ndi_ptz_t {
 
 	// Focus speed, done as steps of an absolute focus: the camera is not known to take NDI's focus
 	// speed, and NDI does not say where its focus is, so the position is worked out here.
-	// All under focus_lock; focus_speed is NDI's (+1.0 is inwards, toward 1.0), and the position
-	// is NDI's (0.0 is infinity)
+	// All under focus_lock, which is also held while a focus is sent, so that what is sent goes in
+	// the order of the changes; focus_speed is NDI's (+1.0 is inwards, toward 1.0), and the
+	// position is NDI's (0.0 is infinity). focus_gen goes up when a move ends or the position is
+	// set, so that the thread starts a move afresh and does not go on from the one before
 	std::mutex focus_lock;
 	std::condition_variable focus_cv;
 	std::thread focus_thread;
 	float focus_speed = 0.0f;
 	float focus_pos = 0.5f;
+	unsigned focus_gen = 0;
 	bool focus_stopping = false;
 
 	// The state as last announced, for ptz_get_state from any thread
@@ -152,6 +157,7 @@ static void queue_announce(ndi_ptz_t *p);
 static void devices_changed(ndi_ptz_t *p);
 static void recv_thread(ndi_ptz_t *p);
 static void focus_thread(ndi_ptz_t *p);
+static void on_source_removed(void *data, calldata_t *cd);
 static void post_cmd(ndi_ptz_t *p, const NdiPtzCmd &cmd);
 static std::string recv_name_for(obs_source_t *source);
 
@@ -221,6 +227,7 @@ ndi_ptz_t *ndi_ptz_create(obs_source_t *source)
 	signal_handler_t *global = obs_get_signal_handler();
 	signal_handler_connect(global, "ptz_device_add", on_device_added, p);
 	signal_handler_connect(global, "ptz_device_remove", on_device_removed, p);
+	signal_handler_connect(obs_source_get_signal_handler(source), "remove", on_source_removed, p);
 	rebuild_state(p);
 	queue_announce(p);
 	p->thread = std::thread(recv_thread, p);
@@ -239,6 +246,7 @@ void ndi_ptz_destroy(ndi_ptz_t *p)
 	}
 	signal_handler_disconnect(obs_get_signal_handler(), "ptz_device_add", on_device_added, p);
 	signal_handler_disconnect(obs_get_signal_handler(), "ptz_device_remove", on_device_removed, p);
+	signal_handler_disconnect(obs_source_get_signal_handler(p->source), "remove", on_source_removed, p);
 	{
 		std::lock_guard<std::mutex> guard(p->cfg_lock);
 		p->stopping = true;
@@ -319,6 +327,9 @@ static void post_cmd(ndi_ptz_t *p, const NdiPtzCmd &cmd)
 	// Decided under the lock that sends the stop when a device arrives
 	if (p->suppressed.load())
 		return;
+	// A device that is off sends nothing but the stop that ends what it did while it was on
+	if (!p->enabled.load() && cmd.kind != NdiPtzCmdKind::Stop)
+		return;
 	if (!can_send_locked(p)) {
 		// A move is not worth sending to a camera that is back later, but a stop is
 		if (cmd.kind == NdiPtzCmdKind::Stop)
@@ -329,23 +340,45 @@ static void post_cmd(ndi_ptz_t *p, const NdiPtzCmd &cmd)
 }
 
 // Focus speed is done as steps of an absolute focus. The thread is idle until a speed is asked for,
-// and goes on for as long as it is held; the camera is sent no speed command at all
+// and goes on for as long as it is held; the camera is sent no speed command at all.
+// A step is as long as the time since the last one, so that a speed that changes often (a
+// controller's ramp) does not move the focus faster than it is asked to. The lock is held while
+// a step is sent: a stop or an absolute focus cannot then come before a step that was worked out
+// earlier, and so be undone by it. The lock of the PTZ receiver is taken inside it, and never the
+// other way round
 static void focus_thread(ndi_ptz_t *p)
 {
+	using clock = std::chrono::steady_clock;
 	const auto step = std::chrono::milliseconds(NDI_PTZ_FOCUS_STEP_MS);
 	std::unique_lock<std::mutex> guard(p->focus_lock);
+	float moving = 0.0f; // The speed the position has been going at since last, 0.0 for no move
+	clock::time_point last;
+	unsigned gen = p->focus_gen;
 	while (!p->focus_stopping) {
 		const float speed = p->focus_speed;
-		auto changed = [p, speed] {
-			return p->focus_stopping || p->focus_speed != speed;
+		auto changed = [p, speed, &gen] {
+			return p->focus_stopping || p->focus_speed != speed || p->focus_gen != gen;
 		};
 		if (speed == 0.0f) {
+			moving = 0.0f;
+			gen = p->focus_gen;
 			p->focus_cv.wait(guard, changed);
 			continue;
 		}
+		const auto now = clock::now();
+		std::chrono::duration<float> elapsed = step;
+		if (moving != 0.0f && gen == p->focus_gen) {
+			// The time since the last step, at the speed it had; a long wait is not made up for
+			elapsed = std::min<clock::duration>(now - last, 2 * step);
+		} else {
+			// A move starts: a step at once, so that a short press moves the focus
+			gen = p->focus_gen;
+			moving = speed;
+		}
 		float pos =
-			std::clamp(p->focus_pos + speed * NDI_PTZ_FOCUS_RANGE_PER_SEC * NDI_PTZ_FOCUS_STEP_MS / 1000.0f,
-				   0.0f, 1.0f);
+			std::clamp(p->focus_pos + moving * NDI_PTZ_FOCUS_RANGE_PER_SEC * elapsed.count(), 0.0f, 1.0f);
+		moving = speed;
+		last = now;
 		bool at_end = pos == p->focus_pos;
 		p->focus_pos = pos;
 		if (at_end) {
@@ -353,10 +386,7 @@ static void focus_thread(ndi_ptz_t *p)
 			p->focus_cv.wait(guard, changed);
 			continue;
 		}
-		// Not held while sending: a send takes the lock of the PTZ receiver
-		guard.unlock();
 		post_cmd(p, {NdiPtzCmdKind::FocusAbs, pos});
-		guard.lock();
 		p->focus_cv.wait_for(guard, step, changed);
 	}
 }
@@ -367,8 +397,23 @@ static void set_focus_speed(ndi_ptz_t *p, float ndi_speed)
 	{
 		std::lock_guard<std::mutex> guard(p->focus_lock);
 		p->focus_speed = ndi_speed;
+		// A move that ends is over, whatever comes next
+		if (ndi_speed == 0.0f)
+			p->focus_gen++;
 	}
 	p->focus_cv.notify_all();
+}
+
+// What was moving is over: the speeds that were asked for, and a focus that is stepping. Not called
+// with the lock of the receiver held, as the lock of the focus is taken
+static void clear_moves(ndi_ptz_t *p)
+{
+	{
+		std::lock_guard<std::mutex> guard(p->move_lock);
+		for (float &s : p->speed_now)
+			s = 0.0f;
+	}
+	set_focus_speed(p, 0.0f);
 }
 
 //
@@ -455,6 +500,11 @@ static void recv_thread(ndi_ptz_t *p)
 
 		{
 			std::lock_guard<std::mutex> guard(p->lock);
+			// The camera is told to stop what it was last told to do, before the receiver is let go:
+			// nothing can say it afterwards, and a speed is held until another comes. Not for a PTZ
+			// Device that has priority, which sends its own stop
+			if (supported && !p->suppressed.load())
+				send_locked(p, {NdiPtzCmdKind::Stop});
 			p->recv = nullptr;
 		}
 		// What was sent last goes out on the connection, which dies with the receiver; a stop must not
@@ -641,14 +691,29 @@ static void proc_stop(void *data, calldata_t *)
 	if (off(p))
 		return;
 	p->recall_generation++;
-	{
-		std::lock_guard<std::mutex> guard(p->move_lock);
-		for (float &s : p->speed_now)
-			s = 0.0f;
-	}
-	set_focus_speed(p, 0.0f);
+	clear_moves(p);
 	// Even with no PTZ yet: a stop is kept for a camera that is back (see post_cmd())
 	post_cmd(p, {NdiPtzCmdKind::Stop});
+}
+
+// OBS says "remove" when the source is deleted, but destroys it only when the last hold on it is let
+// go, which can be later. The device is gone from then: it stops what moves, says it is gone, and lets
+// the camera go, and ndi_ptz_destroy() is left to do no more than it has done
+static void on_source_removed(void *data, calldata_t *)
+{
+	auto p = static_cast<ndi_ptz_t *>(data);
+	if (p->removed.exchange(true))
+		return;
+	// Before it is off, as a stop is not done of a device that is
+	proc_stop(p, nullptr);
+	p->enabled = false;
+	{
+		std::lock_guard<std::mutex> guard(p->cfg_lock);
+		p->cfg_generation++;
+	}
+	p->cfg_cv.notify_all();
+	// Left until the signal is let go, which can be with OBS's locks held
+	queue_announce(p);
 }
 
 static void proc_move(void *data, calldata_t *cd)
@@ -693,25 +758,35 @@ static void proc_move_abs(void *data, calldata_t *cd)
 	double pan = 0.0, tilt = 0.0, zoom, focus;
 	bool has_pan = get_float(cd, "pan", &pan);
 	bool has_tilt = get_float(cd, "tilt", &tilt);
-	if (has_pan && has_tilt)
+	if (has_pan && has_tilt) {
+		// The move to a position ends the speeds before it: a later move of one axis is not to
+		// send the other at the speed it had. Under the lock of the speeds, as a move is
+		std::lock_guard<std::mutex> guard(p->move_lock);
+		p->speed_now[AXIS_PAN] = 0.0f;
+		p->speed_now[AXIS_TILT] = 0.0f;
 		post_cmd(p, {NdiPtzCmdKind::PanTiltAbs, clamp_to(pan, -1.0, 1.0), clamp_to(tilt, -1.0, 1.0)});
-	else if (has_pan || has_tilt)
+	} else if (has_pan || has_tilt)
 		// The other axis stays where it is, which the API has a device take from its state,
 		// and NDI says nothing of where the camera is: neither moves
 		obs_log(LOG_DEBUG, "ptz_move_abs: one of pan and tilt alone, with no position known for the other");
 	// NDI's zoom 0.0 is zoomed in where the API's is wide
-	if (get_float(cd, "zoom", &zoom))
+	if (get_float(cd, "zoom", &zoom)) {
+		std::lock_guard<std::mutex> guard(p->move_lock);
+		p->speed_now[AXIS_ZOOM] = 0.0f;
 		post_cmd(p, {NdiPtzCmdKind::ZoomAbs, 1.0f - clamp_to(zoom, 0.0, 1.0)});
+	}
 	if (get_float(cd, "focus", &focus)) {
 		// NDI's 0.0 is infinity and 1.0 as close as it can: the API's focus is the same
 		float pos = clamp_to(focus, 0.0, 1.0);
 		{
+			// Sent under the lock too, so that a step of the thread cannot come after it
 			std::lock_guard<std::mutex> guard(p->focus_lock);
 			p->focus_speed = 0.0f;
+			p->focus_gen++;
 			p->focus_pos = pos;
+			post_cmd(p, {NdiPtzCmdKind::FocusAbs, pos});
 		}
 		p->focus_cv.notify_all();
-		post_cmd(p, {NdiPtzCmdKind::FocusAbs, pos});
 	}
 }
 
@@ -949,6 +1024,10 @@ static void devices_changed(ndi_ptz_t *p)
 				send_locked(p, {NdiPtzCmdKind::Stop});
 		}
 	}
+	// Not under the lock of the receiver. Nothing is sent from now, so a step in the way is dropped;
+	// this ends the moves, so that none is back when the priority is
+	if (active)
+		clear_moves(p);
 	obs_log(LOG_INFO, "'%s' PTZ device filter %s; NDI PTZ %s", obs_source_get_name(p->source),
 		active ? "is on the source" : "is gone", active ? "stopped" : "resumed");
 	queue_announce(p);
@@ -1028,6 +1107,10 @@ static void proc_preset_recall(void *data, calldata_t *cd)
 	int slot = preset_slot(calldata_string(cd, "id"));
 	if (slot < 0 || !device_active(p))
 		return;
+	// The speeds before it are over, as for a move to a position: a later move of one axis is not
+	// to send the other at the speed it had, and a focus that is stepping is not to go on and move
+	// the camera from the preset. Before it is sent, so that no step can come after it
+	clear_moves(p);
 	post_cmd(p, {NdiPtzCmdKind::PresetRecall, 0.0f, 0.0f, slot});
 
 	// NDI says nothing of the camera arriving, so, as the API says of a device without
@@ -1306,12 +1389,15 @@ void ndi_ptz_update_settings(ndi_ptz_t *p, obs_data_t *settings)
 			changed = true;
 	}
 
-	bool enabled = obs_data_get_bool(settings, "ndi_ptz");
+	// A source that is removed stays off, whatever it is updated with
+	bool enabled = obs_data_get_bool(settings, "ndi_ptz") && !p->removed.load();
 	std::string source_name = obs_data_get_string(settings, "ndi_source_name");
 	bool enabled_changed = p->enabled.exchange(enabled) != enabled;
 	// What was moving is stopped, so the camera does not drift. Before the receiver is let go
-	if (enabled_changed && !enabled)
+	if (enabled_changed && !enabled) {
+		clear_moves(p);
 		post_cmd(p, {NdiPtzCmdKind::Stop});
+	}
 	{
 		std::lock_guard<std::mutex> guard(p->cfg_lock);
 		if (enabled_changed || source_name != p->ndi_source_name)
