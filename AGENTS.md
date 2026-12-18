@@ -80,12 +80,15 @@ covers clang-format) on Linux/macOS/WSL.
 - [`src/main-output.cpp`](src/main-output.cpp) / [`src/preview-output.cpp`](src/preview-output.cpp) — OBS→NDI program/preview outputs.
 - [`src/ndi-filter.cpp`](src/ndi-filter.cpp) — per-source "dedicated NDI output" filter.
 - [`src/ndi-finder.cpp`](src/ndi-finder.cpp) — locates/loads the NDI runtime at startup.
+- [`src/ndi-ptz.cpp`](src/ndi-ptz.cpp) — PTZ for the NDI source: implements the obs-ptz
+  PTZ Device API on the source's proc/signal handlers.
 - [`src/config.cpp`](src/config.cpp) — plugin settings, persisted to OBS's `global.ini`.
 - [`src/forms/`](src/forms) — Qt Widgets dialogs (`.ui` + code-behind).
 - [`src/obs-support/`](src/obs-support) — OBS C-API/Qt glue helpers.
 - NDI send/receive runs on dedicated worker threads, separate from the Qt UI
   thread — see the threading note in `docs/agent_docs/architecture.md` before
   touching source/output code; cross-thread state bugs here have a real history.
+  PTZ must never run on the source's frame thread or use its receiver.
 
 ## Performance (top priority)
 

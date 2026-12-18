@@ -16,7 +16,7 @@ Each corresponds to one `obs_*_info` struct registered in `plugin-main.cpp`:
 
 | File | OBS object type | Purpose |
 |---|---|---|
-| [`ndi-source.cpp`](../../src/ndi-source.cpp) | source | Receives an NDI stream into OBS (video/audio/PTZ/tally). Largest file in the plugin. |
+| [`ndi-source.cpp`](../../src/ndi-source.cpp) | source | Receives an NDI stream into OBS (video/audio/tally; PTZ is in `ndi-ptz.cpp`). Largest file in the plugin. |
 | [`main-output.cpp`](../../src/main-output.cpp) | output | Sends the OBS program mix out as an NDI stream. |
 | [`preview-output.cpp`](../../src/preview-output.cpp) | output | Sends the OBS Studio-mode preview out as a separate NDI stream. |
 | [`ndi-filter.cpp`](../../src/ndi-filter.cpp) | filter | Per-source/scene "dedicated NDI output" filter. |
@@ -26,6 +26,26 @@ Each corresponds to one `obs_*_info` struct registered in `plugin-main.cpp`:
 
 - [`ndi-finder.cpp`/`.h`](../../src/ndi-finder.cpp) — locates and dynamically loads
   the installed NDI runtime library across OS.
+- [`ndi-ptz.cpp`/`.h`](../../src/ndi-ptz.cpp) — the NDI source's PTZ: the obs-ptz
+  PTZ Device API (version 0.12, `NDI_PTZ_API_MINOR`) registered on the source's own
+  `proc_handler`/`signal_handler`, so PTZ controllers can drive an NDI camera.
+  It covers moves (speed and absolute), presets stored on the camera, autofocus,
+  white balance one-push and the device's own settings. The settings (a speed cap
+  and an inversion for each of pan, tilt, zoom and focus) are the device's, kept
+  in the source's settings and given by `ptz_get_properties`, `ptz_get_settings`
+  and `ptz_update_settings`, so a controller shows them in place of the NDI
+  source's properties; `ptz_settings_changed` says when they change.
+  PTZ goes out on a receiver of its own (metadata only, kept by a thread of this
+  module while the source's PTZ is on), never on the source's video/audio
+  receiver. The source says `ptz_device_add` when its PTZ is on and
+  `ptz_device_remove` when it is switched off or the source is removed. A PTZ Device
+  on the same source (a filter that has said `ptz_device_add`) has priority: the
+  source turns its PTZ off, sending no NDI PTZ and leaving the controller's list of
+  devices. The NDI calls it makes are those of `Processing.NDI.Recv.ex.h`; white
+  balance modes and exposure are not sent, as the API has no feature for them.
+  Focus: NDI's focus speed is not in the documented `ntk_ptz_focus` message and
+  cameras ignore it, so a focus speed is done as steps of an absolute focus (see
+  the threading note below).
 - [`config.cpp`/`.h`](../../src/config.cpp) — reads/writes plugin settings to OBS's
   `global.ini` under the `[NDIPlugin]` section (see the doc comment at the top of
   `config.h` for exact file paths per OS).
@@ -55,6 +75,29 @@ block on NDI I/O. Commit history (search log for "Lock keys", "mutex", "queued
 on the UI thread") shows this has been a source of real bugs — treat any new
 cross-thread state as something to explicitly synchronize, not an oversight to
 fix later.
+
+PTZ does not touch the source thread or its receiver. `ndi-ptz.cpp` keeps a
+second, metadata-only receiver on its own thread, which connects to the same NDI
+source, follows whether the camera does PTZ, and destroys the receiver when PTZ is
+switched off. A PTZ command is sent on that receiver by the thread that called the
+proc (a controller's `ptz_move`, say): NDI's `recv_ptz_*` calls are thread safe and
+only queue what they send. `ndi_ptz_t::lock` is held while a command is sent and
+while the receiver or the priority changes, and is never held while a signal is
+sent. The other procs, and the signals, are thread safe as the API requires: any
+thread may call a proc, and a signal is sent from whichever thread has the news
+(the PTZ receiver's thread for a change of connection). The presets and the sending
+of signals are under one lock, so that signals go one at a time in the order of the
+changes. Whether a PTZ Device filter has priority is an atomic; the
+`ptz_device_add` and `ptz_device_remove` signals set it, and what this device says
+in answer is queued until they are let go.
+
+A third thread of `ndi-ptz.cpp` does the focus speed, as NDI cannot report where the
+focus is: while a focus speed is held it moves a position of its own at the speed
+and sends it as an absolute focus every 50 ms, and it is idle otherwise. Its state is
+under `focus_lock`, which is not held while a command is sent (a send takes
+`ndi_ptz_t::lock`). A stop or an absolute focus ends the stepping and sets that
+position. Pan and tilt, zoom and the rest are sent as the proc is called, with no
+thread.
 
 ## Performance-sensitive paths
 
