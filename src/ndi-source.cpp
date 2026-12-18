@@ -327,8 +327,14 @@ obs_properties_t *ndi_source_getproperties(void *data)
 
 	// Switches the PTZ Device API of this source on and off; the PTZ itself is driven through that API
 	bool ptz_suppressed = ndi_ptz_suppressed(s->ptz_dev);
-	obs_property_t *ptz_enable =
-		obs_properties_add_bool(props, PROP_PTZ, obs_module_text("NDIPlugin.SourceProps.PTZ"));
+	// A checkable group: its checkbox is the setting, and what is in it is grayed out while it is not
+	// checked. The group has the name of the setting, so the setting is as it was
+	obs_properties_t *ptz_group = obs_properties_create();
+	// A link, which OBS opens in the browser from an info text
+	obs_properties_add_text(ptz_group, "ndi_ptz_info", obs_module_text("NDIPlugin.SourceProps.PTZ.Info"),
+				OBS_TEXT_INFO);
+	obs_property_t *ptz_enable = obs_properties_add_group(
+		props, PROP_PTZ, obs_module_text("NDIPlugin.SourceProps.PTZ"), OBS_GROUP_CHECKABLE, ptz_group);
 	obs_property_set_enabled(ptz_enable, !ptz_suppressed);
 	if (ptz_suppressed)
 		obs_properties_add_text(props, "ndi_ptz_suppressed",
