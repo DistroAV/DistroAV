@@ -20,8 +20,9 @@
 #include <QList>
 #include <QPair>
 
-void canvas_output_deinit();
+void canvas_output_close();
 void canvas_output_init();
+void canvas_output_stop();
 void canvas_output_register_signals();
 void canvas_output_unregister_signals();
 QString canvas_output_last_error();

@@ -509,13 +509,13 @@ bool obs_module_load(void)
 				} else if (event == OBS_FRONTEND_EVENT_EXIT) {
 					// Unknown why putting this in obs_module_unload causes a crash when closing OBS
 					canvas_output_unregister_signals();
-					main_output_deinit();
-					preview_output_deinit();
-					canvas_output_deinit();
+					main_output_close();
+					preview_output_close();
+					canvas_output_close();
 				} else if (event == OBS_FRONTEND_EVENT_PROFILE_CHANGING) {
-					main_output_deinit();
-					preview_output_deinit();
-					canvas_output_deinit();
+					main_output_close();
+					preview_output_close();
+					canvas_output_close();
 				} else if (event == OBS_FRONTEND_EVENT_PROFILE_CHANGED) {
 					if (plugin_features_registered) {
 						main_output_init();
@@ -524,7 +524,7 @@ bool obs_module_load(void)
 					}
 				} else if (event == OBS_FRONTEND_EVENT_SCENE_COLLECTION_CHANGING) {
 					// Canvases are saved per scene collection and are destroyed when switching
-					canvas_output_deinit();
+					canvas_output_close();
 				} else if (event == OBS_FRONTEND_EVENT_SCENE_COLLECTION_CHANGED) {
 					if (plugin_features_registered) {
 						canvas_output_init();

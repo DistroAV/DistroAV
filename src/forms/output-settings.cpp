@@ -389,7 +389,7 @@ void OutputSettings::onFormAccepted()
 			canvas_output_init();
 		}
 	} else {
-		canvas_output_deinit();
+		canvas_output_stop();
 	}
 }
 

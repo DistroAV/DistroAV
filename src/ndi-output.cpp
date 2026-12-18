@@ -306,6 +306,11 @@ void ndi_output_update(void *data, obs_data_t *settings)
 		config->PreviewOutputName = o->ndi_name;
 		config->PreviewOutputGroups = o->ndi_groups;
 		config->Save();
+	} else if (outputName && std::strcmp(outputName, "NDI Canvas Output") == 0) {
+		auto config = Config::Current();
+		config->CanvasOutputName = o->ndi_name;
+		config->CanvasOutputGroups = o->ndi_groups;
+		config->Save();
 	}
 
 	if (ndi_output_running && !o->started)
