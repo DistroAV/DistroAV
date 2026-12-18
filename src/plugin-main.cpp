@@ -24,6 +24,7 @@
 #include "canvas-output.h"
 #include "main-output.h"
 #include "preview-output.h"
+#include "network-monitor-dialog.h"
 
 #include <QAction>
 #include <QDir>
@@ -75,6 +76,7 @@ typedef const NDIlib_v6 *(*NDIlib_v6_load_)(void);
 QLibrary *loaded_lib = nullptr;
 
 OutputSettings *output_settings = nullptr;
+NetworkMonitor *network_monitor = nullptr;
 
 //
 //
@@ -407,6 +409,14 @@ bool obs_module_load(void)
 				"ERR-406 - NDI library could not initialize. Usually due to unsupported CPU.");
 			obs_log(LOG_DEBUG,
 				"obs_module_load: ndiLib->initialize() failed; CPU unsupported by NDI library.");
+			QString title = "NDI library could not initialize";
+			QString message = "ERR-406: NDI library was detected but could not initialize. "
+					  "This is usually due to unsupported CPU instructions.<br><br>";
+			message += "See NDI CPU requirements: <br>";
+			message += makeLink(PLUGIN_REDIRECT_NDI_SDK_CPU_REQUIREMENTS_URL);
+			showCriticalMessageBoxDelayed(title, message);
+			ndiLib->destroy();
+			ndiLib = nullptr;
 			// return false;
 		} else {
 			obs_log(LOG_INFO, "obs_module_load: NDI library initialized ('%s')", ndiLib->version());
@@ -454,6 +464,12 @@ bool obs_module_load(void)
 			}
 		}
 	}
+
+	// Start the network monitor to detect network changes and update the NDI output settings accordingly
+	network_monitor = new NetworkMonitor();
+	// Monitoring (stats capture + monitor thread) follows the Network Monitor's "Monitor" checkbox.
+	network_monitor->setEnabled(Config::Current()->NetworkMonitorEnabled());
+
 	// SOFT requirement Check END
 
 	if (main_window) {
@@ -486,6 +502,8 @@ bool obs_module_load(void)
 							preview_output_init();
 							canvas_output_init();
 							canvas_output_register_signals();
+							if (Config::Current()->NetworkMonitorUp())
+								open_network_monitor_dialog();
 						},
 						Qt::QueuedConnection);
 				} else if (event == OBS_FRONTEND_EVENT_EXIT) {
@@ -537,6 +555,12 @@ void obs_module_post_load(void)
 void obs_module_unload(void)
 {
 	obs_log(LOG_DEBUG, "+obs_module_unload()");
+
+	if (network_monitor) {
+		// Use delete so NetworkMonitor destructor runs and stops the background thread.
+		delete network_monitor;
+		network_monitor = nullptr;
+	}
 
 	updateCheckStop();
 

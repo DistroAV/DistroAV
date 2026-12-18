@@ -1,3 +1,4 @@
+
 /******************************************************************************
 	Copyright (C) 2016-2024 DistroAV <contact@distroav.org>
 
@@ -21,7 +22,9 @@
 #include "canvas-output.h"
 #include "main-output.h"
 #include "preview-output.h"
+#include "../network-monitor-dialog.h"
 #include "update.h"
+#include "../config-notifier.h"
 
 #include <util/config-file.h>
 
@@ -33,6 +36,7 @@
 #include <QPointer>
 #include <QPushButton>
 #include <QRegularExpression>
+#include <QAbstractButton>
 
 #include <algorithm>
 
@@ -44,6 +48,13 @@ OutputSettings::OutputSettings(QWidget *parent) : QDialog(parent), ui(new Ui::Ou
 	ui->setupUi(this);
 
 	connect(ui->buttonBox, SIGNAL(accepted()), this, SLOT(onFormAccepted()));
+
+	// Add an Apply button that applies changes but keeps the dialog open.
+	QAbstractButton *applyButton = ui->buttonBox->addButton(QDialogButtonBox::Apply);
+	connect(applyButton, &QAbstractButton::clicked, this, &OutputSettings::onFormAccepted);
+
+	// Listen for external config changes so the dialog can update while visible.
+	connect(ConfigNotifier::instance(), &ConfigNotifier::configChanged, this, &OutputSettings::onConfigChanged);
 
 	// Requirements checks and status display
 	// Global rules for color based on requirement checks: red for fail, green for pass. Text is set per check below.
@@ -102,8 +113,15 @@ OutputSettings::OutputSettings(QWidget *parent) : QDialog(parent), ui(new Ui::Ou
 		    ndiVersionCheckResult
 			    ? QString("OK (%1 ≥ %2)").arg(ndiVersionShort, PLUGIN_MIN_NDI_VERSION)
 			    : (ndiVersionShort.isEmpty()
-				       ? QString("Missing (need %1+)").arg(PLUGIN_MIN_NDI_VERSION)
+				       ? QString("Not loaded (need %1+)").arg(PLUGIN_MIN_NDI_VERSION)
 				       : QString("Too old (%1 < %2)").arg(ndiVersionShort, PLUGIN_MIN_NDI_VERSION)));
+
+	auto *networkMonitorButton = new QPushButton(tr("Network Monitor"), this);
+	networkMonitorButton->setSizePolicy(QSizePolicy::Minimum, QSizePolicy::Fixed);
+	networkMonitorButton->adjustSize();
+	networkMonitorButton->setFixedWidth(networkMonitorButton->sizeHint().width());
+	ui->horizontalLayoutFooter->insertWidget(0, networkMonitorButton);
+	connect(networkMonitorButton, &QPushButton::clicked, this, []() { open_network_monitor_dialog(); });
 
 	// DistroAV Section Logic
 	// Check For Update Button
@@ -204,14 +222,13 @@ If you are running a local build, don't forget to add your build info to the upd
 		const auto script = QString(
 			"tell application \"Terminal\"\n"
 			"activate\n"
-			"do script \"brew tap distroav/distroav && brew reinstall --cask distroav/distroav/distroav && exit\"\n"
+			"do script \"brew tap distroav/tap && brew reinstall --cask distroav/tap/distroav && exit\"\n"
 			"end tell");
 
 		if (!QProcess::startDetached("/usr/bin/osascript", QStringList() << "-e" << script)) {
-			QMessageBox::warning(
-				this, QTStr("NDIPlugin.OneclickInstallError.Title"),
-				QTStr("NDIPlugin.OneclickInstallError.Message") +
-					QStringLiteral("brew reinstall --cask distroav/distroav/distroav"));
+			QMessageBox::warning(this, QTStr("NDIPlugin.OneclickInstallError.Title"),
+					     QTStr("NDIPlugin.OneclickInstallError.Message") +
+						     QStringLiteral("brew reinstall --cask distroav/tap/distroav"));
 		}
 #elif defined(Q_OS_WIN)
 		if (!QProcess::startDetached(
@@ -223,7 +240,7 @@ If you are running a local build, don't forget to add your build info to the upd
 					<< "/c"
 					<< "winget install -e --id DistroAV.DistroAV --accept-package-agreements --accept-source-agreements || pause")) {
 			QMessageBox::warning(this, QTStr("NDIPlugin.OneclickInstallError.Title"),
-					     QTStr("NDIPlugin.OneclickInstallError.Message") + QStringLiteral("winget install -e --id DistroAV.DistroAV"));
+						 QTStr("NDIPlugin.OneclickInstallError.Message") + QStringLiteral("winget install -e --id DistroAV.DistroAV"));
 			obs_log(LOG_DEBUG, "Install DistroAV button: something went wrong");
 		}
 #else
@@ -259,12 +276,12 @@ If you are running a local build, don't forget to add your build info to the upd
 					<< "/c"
 					<< "winget install -e --id NDI.NDIRuntime --accept-package-agreements --accept-source-agreements || pause")) {
 			QMessageBox::warning(this, QTStr("NDIPlugin.OneclickInstallError.Title"),
-					     QTStr("NDIPlugin.OneclickInstallError.Message") + QStringLiteral("winget install -e --id NDI.NDIRuntime"));
+						 QTStr("NDIPlugin.OneclickInstallError.Message") + QStringLiteral("winget install -e --id NDI.NDIRuntime"));
 			obs_log(LOG_DEBUG, "Install NDI button: something went wrong");
 		}
 #else
 		QMessageBox::information(this, "Unsupported platform",
-					 "Automatic NDI installation is currently only supported on Windows and macOS using the default installation methods.");
+						 "Automatic NDI installation is currently only supported on Windows and macOS using the default installation methods.");
 #endif
 	});
 
@@ -348,7 +365,7 @@ void OutputSettings::onFormAccepted()
 			main_output_init();
 		}
 	} else {
-		main_output_deinit();
+		main_output_stop();
 	}
 	if (config->PreviewOutputEnabled && !config->PreviewOutputName.isEmpty()) {
 		if ((last_config.PreviewOutputEnabled != config->PreviewOutputEnabled) ||
@@ -359,7 +376,7 @@ void OutputSettings::onFormAccepted()
 			preview_output_init();
 		}
 	} else {
-		preview_output_deinit();
+		preview_output_stop();
 	}
 	if (config->CanvasOutputEnabled && !config->CanvasOutputName.isEmpty()) {
 		if ((last_config.CanvasOutputEnabled != config->CanvasOutputEnabled) ||
@@ -378,7 +395,34 @@ void OutputSettings::onFormAccepted()
 
 void OutputSettings::showEvent(QShowEvent *)
 {
+	refreshUI();
+}
+
+void OutputSettings::toggleShowHide()
+{
+	setVisible(!isVisible());
+}
+
+void OutputSettings::onConfigChanged()
+{
+	// Only update widgets while dialog is visible to avoid surprising background UI changes.
+	if (!isVisible())
+		return;
+
+	refreshUI();
+}
+
+void OutputSettings::refreshUI()
+{
 	auto config = Config::Current();
+	// S/D/R indicators: green = yes, red = no, grey = unknown (Network Monitor off).
+	const bool monitorOn = network_monitor && network_monitor->isEnabled();
+	auto applyIndicator = [this, monitorOn](QLabel *label, bool yes) {
+		const char *color = !monitorOn ? "#757575" : (yes ? "#2e7d32" : "#c62828");
+		label->setStyleSheet(QString("QWidget { color: %1; padding:0; }").arg(color));
+		label->setToolTip(monitorOn ? tr("Green S = Sending, D = Discoverable and R = Received.")
+					    : tr("Network monitor is off"));
+	};
 
 	// Enable Output (Main & Preview) settings as long as Main Output can be supported.
 
@@ -390,9 +434,22 @@ void OutputSettings::showEvent(QShowEvent *)
 		ui->previewOutputGroupBox->setEnabled(false);
 	}
 
+	obs_data_t *main_settings = nullptr;
+	main_output_get_settings(main_settings);
+	if (main_settings) {
+		config->OutputName = obs_data_get_string(main_settings, "ndi_name");
+		config->OutputGroups = obs_data_get_string(main_settings, "ndi_groups");
+		obs_data_release(main_settings);
+		config->Save();
+	}
+
 	ui->mainOutputGroupBox->setChecked(config->OutputEnabled);
 	ui->mainOutputName->setText(config->OutputName);
 	ui->mainOutputGroups->setText(config->OutputGroups);
+	auto mainSendInfo = network_monitor->getSenderInfo("NDI Main Output");
+	applyIndicator(ui->mainOutputSending, mainSendInfo != nullptr);
+	applyIndicator(ui->mainOutputDiscoverable, mainSendInfo && mainSendInfo->is_discoverable());
+	applyIndicator(ui->mainOutputReceiving, mainSendInfo && mainSendInfo->get_receivers() > 0);
 
 	auto lastError = main_output_last_error();
 	ui->mainOutputLastError->setText(lastError);
@@ -402,9 +459,22 @@ void OutputSettings::showEvent(QShowEvent *)
 		ui->mainOutputLastError->setFixedHeight(ui->mainOutputLastError->sizeHint().height());
 	}
 
+	obs_data_t *preview_settings = nullptr;
+	preview_output_get_settings(preview_settings);
+	if (preview_settings) {
+		config->PreviewOutputName = obs_data_get_string(preview_settings, "ndi_name");
+		config->PreviewOutputGroups = obs_data_get_string(preview_settings, "ndi_groups");
+		obs_data_release(preview_settings);
+		config->Save();
+	}
+
 	ui->previewOutputGroupBox->setChecked(config->PreviewOutputEnabled);
 	ui->previewOutputName->setText(config->PreviewOutputName);
 	ui->previewOutputGroups->setText(config->PreviewOutputGroups);
+	auto previewSendInfo = network_monitor->getSenderInfo("NDI Preview Output");
+	applyIndicator(ui->previewOutputSending, previewSendInfo != nullptr);
+	applyIndicator(ui->previewOutputDiscoverable, previewSendInfo && previewSendInfo->is_discoverable());
+	applyIndicator(ui->previewOutputReceiving, previewSendInfo && previewSendInfo->get_receivers() > 0);
 
 	ui->canvasOutputGroupBox->setChecked(config->CanvasOutputEnabled);
 	ui->canvasOutputName->setText(config->CanvasOutputName);
@@ -455,9 +525,4 @@ void OutputSettings::showEvent(QShowEvent *)
 	ui->tallyPreviewCheckBox->setChecked(config->TallyPreviewEnabled);
 
 	ui->checkBoxAutoCheckForUpdates->setChecked(config->AutoCheckForUpdates());
-}
-
-void OutputSettings::toggleShowHide()
-{
-	setVisible(!isVisible());
 }
