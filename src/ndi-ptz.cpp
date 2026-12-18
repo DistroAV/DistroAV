@@ -663,7 +663,7 @@ static void queue_announce(ndi_ptz_t *p)
 
 static float clamp_to(double v, double lo, double hi)
 {
-	return (float)std::min(hi, std::max(lo, v));
+	return (float)std::clamp(v, lo, hi);
 }
 
 enum { AXIS_PAN, AXIS_TILT, AXIS_ZOOM, AXIS_FOCUS };
