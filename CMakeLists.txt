@@ -14,6 +14,9 @@ include(helpers)
 add_library(${CMAKE_PROJECT_NAME} MODULE)
 
 find_package(libobs REQUIRED)
+if(libobs_VERSION VERSION_LESS "31")
+  message(FATAL_ERROR "libobs 31 or higher is required (found ${libobs_VERSION})")
+endif()
 target_link_libraries(${CMAKE_PROJECT_NAME} PRIVATE OBS::libobs)
 
 find_package(CURL REQUIRED)
