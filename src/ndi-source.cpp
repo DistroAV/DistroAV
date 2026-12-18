@@ -18,18 +18,24 @@
 #include "plugin-main.h"
 #include "sync-debug.h"
 #include "ndi-finder.h"
+#include "ndi-ptz.h"
+#include "ndi-receiver-report.h"
 
 #include <util/platform.h>
 #include <util/threading.h>
+#include <util/dstr.h>
 
 #include <QDesktopServices>
 #include <QUrl>
 
 #include <chrono>
+#include <cstring>
+#include <optional>
 #include <string>
 #include <thread>
 
 #define PROP_SOURCE "ndi_source_name"
+#define PROP_STATUS "ndi_status_status"
 #define PROP_BEHAVIOR "ndi_behavior"
 #define PROP_TIMEOUT "ndi_behavior_timeout"
 #define PROP_BANDWIDTH "ndi_bw_mode"
@@ -42,9 +48,6 @@
 #define PROP_LATENCY "latency"
 #define PROP_AUDIO "ndi_audio"
 #define PROP_PTZ "ndi_ptz"
-#define PROP_PAN "ndi_pan"
-#define PROP_TILT "ndi_tilt"
-#define PROP_ZOOM "ndi_zoom"
 
 #define PROP_BW_UNDEFINED -1
 #define PROP_BW_HIGHEST 0
@@ -75,21 +78,6 @@
 #define PROP_LATENCY_LOW 1
 #define PROP_LATENCY_LOWEST 2
 
-typedef struct ptz_t {
-	bool enabled;
-	float pan;
-	float tilt;
-	float zoom;
-
-	ptz_t(bool enabled_ = false, float pan_ = 0.0f, float tilt_ = 0.0f, float zoom_ = 0.0f)
-		: enabled(enabled_),
-		  pan(pan_),
-		  tilt(tilt_),
-		  zoom(zoom_)
-	{
-	}
-} ptz_t;
-
 typedef struct ndi_source_config_t {
 	bool reset_ndi_receiver = true;
 	// Initialize value to true to ensure a receiver reset on OBS launch.
@@ -113,13 +101,23 @@ typedef struct ndi_source_config_t {
 	video_range_type yuv_range;
 	video_colorspace yuv_colorspace;
 	bool audio_enabled;
-	ptz_t ptz;
 	NDIlib_tally_t tally;
 } ndi_source_config_t;
 
 typedef struct ndi_source_t {
 	obs_source_t *obs_source;
 	ndi_source_config_t config;
+	ReceiverInfo *ndi_receiver_info;
+	ChangeNotifier *change_notifier;
+	// This is used to determine whether to update the NDI source list in the property dialog, or when the receiver status changes.
+	std::atomic<bool> update_properties{true};
+
+	// A count of how many property dialogs are currently open. This can be more than one when opening the dialog.
+	// But once the dialog is being interacted with, the count shoule be 1. The count is decremented when the dialog is closed.
+	std::shared_ptr<std::atomic<unsigned int>> properties_dialog_open;
+
+	// A pointer because this struct is bzalloc'd, which can't hold a mutex
+	ndi_ptz_t *ptz_dev;
 
 	bool running;
 	pthread_t av_thread;
@@ -129,6 +127,15 @@ typedef struct ndi_source_t {
 
 	uint64_t last_frame_timestamp;
 } ndi_source_t;
+
+static void property_dialog_destroyed(void *param)
+{
+	auto *flag = static_cast<std::shared_ptr<std::atomic<unsigned int>> *>(param);
+	unsigned int count = flag->get()->load();
+	if (count > 0) {
+		flag->get()->store(count - 1);
+	}
+}
 
 static obs_source_t *find_filter_by_id(obs_source_t *context, const char *id)
 {
@@ -220,19 +227,24 @@ obs_properties_t *ndi_source_getproperties(void *data)
 	obs_property_t *source_list = obs_properties_add_list(props, PROP_SOURCE,
 							      obs_module_text("NDIPlugin.SourceProps.SourceName"),
 							      OBS_COMBO_TYPE_EDITABLE, OBS_COMBO_FORMAT_STRING);
-	NDIFinder finder;
-	// Create a callback that is called when the NDI source list is complete
-	auto finder_callback = [source_list, s](void *ndi_names) {
-		auto ndi_sources = (std::vector<std::string> *)ndi_names;
-		for (auto &source : *ndi_sources) {
-			obs_property_list_add_string(source_list, source.c_str(), source.c_str());
-		}
-		obs_source_update_properties(s->obs_source);
-	};
-	auto ndi_sources = finder.getNDISourceList(finder_callback);
+
+	// Set the property dialog open flag to true when the properties are being displayed
+	// Increase the counter by one (initialize to0 first if necessary).
+	if (s->properties_dialog_open) {
+		auto *param = new std::shared_ptr<std::atomic<unsigned int>>(s->properties_dialog_open);
+		obs_properties_set_param(props, param, property_dialog_destroyed);
+	}
+
+	// Increment the counter to indicate a new property dialog is open.
+	s->properties_dialog_open->fetch_add(1u);
+
+	auto ndi_sources = network_monitor->getNDISourceList();
 	for (auto &source : ndi_sources) {
 		obs_property_list_add_string(source_list, source.c_str(), source.c_str());
 	}
+
+	// Read-only status field to display current NDI sender status
+	obs_properties_add_text(props, PROP_STATUS, "Status", OBS_TEXT_INFO);
 
 	obs_property_t *behavior_list = obs_properties_add_list(props, PROP_BEHAVIOR,
 								obs_module_text("NDIPlugin.SourceProps.Behavior"),
@@ -312,15 +324,20 @@ obs_properties_t *ndi_source_getproperties(void *data)
 
 	obs_properties_add_bool(props, PROP_AUDIO, obs_module_text("NDIPlugin.SourceProps.Audio"));
 
-	obs_properties_t *group_ptz = obs_properties_create();
-	obs_properties_add_float_slider(group_ptz, PROP_PAN, obs_module_text("NDIPlugin.SourceProps.Pan"), -1.0, 1.0,
-					0.001);
-	obs_properties_add_float_slider(group_ptz, PROP_TILT, obs_module_text("NDIPlugin.SourceProps.Tilt"), -1.0, 1.0,
-					0.001);
-	obs_properties_add_float_slider(group_ptz, PROP_ZOOM, obs_module_text("NDIPlugin.SourceProps.Zoom"), 0.0, 1.0,
-					0.001);
-	obs_properties_add_group(props, PROP_PTZ, obs_module_text("NDIPlugin.SourceProps.PTZ"), OBS_GROUP_CHECKABLE,
-				 group_ptz);
+	// Switches the PTZ Device API of this source on and off; the PTZ itself is driven through that API
+	bool ptz_suppressed = ndi_ptz_suppressed(s->ptz_dev);
+	// A checkable group: its checkbox is the setting, and what is in it is grayed out while it is not
+	// checked. The group has the name of the setting, so the setting is as it was
+	obs_properties_t *ptz_group = obs_properties_create();
+	// A link, which OBS opens in the browser from an info text
+	obs_properties_add_text(ptz_group, "ndi_ptz_info", obs_module_text("NDIPlugin.SourceProps.PTZ.Info"),
+				OBS_TEXT_INFO);
+	obs_property_t *ptz_enable = obs_properties_add_group(
+		props, PROP_PTZ, obs_module_text("NDIPlugin.SourceProps.PTZ"), OBS_GROUP_CHECKABLE, ptz_group);
+	obs_property_set_enabled(ptz_enable, !ptz_suppressed);
+	if (ptz_suppressed)
+		obs_properties_add_text(props, "ndi_ptz_suppressed",
+					obs_module_text("NDIPlugin.SourceProps.PTZ.Suppressed"), OBS_TEXT_INFO);
 
 	obs_log(LOG_DEBUG, "-ndi_source_getproperties(…)");
 
@@ -330,6 +347,7 @@ obs_properties_t *ndi_source_getproperties(void *data)
 void ndi_source_getdefaults(obs_data_t *settings)
 {
 	obs_log(LOG_DEBUG, "+ndi_source_getdefaults(…)");
+	obs_data_set_default_string(settings, PROP_STATUS, "");
 	obs_data_set_default_int(settings, PROP_BANDWIDTH, PROP_BW_HIGHEST);
 	obs_data_set_default_int(settings, PROP_BEHAVIOR, PROP_BEHAVIOR_STOP_RESUME_LAST_FRAME);
 	obs_data_set_default_int(settings, PROP_TIMEOUT, PROP_TIMEOUT_KEEP_CONTENT);
@@ -339,6 +357,7 @@ void ndi_source_getdefaults(obs_data_t *settings)
 	obs_data_set_default_int(settings, PROP_LATENCY, PROP_LATENCY_NORMAL);
 	obs_data_set_default_bool(settings, PROP_AUDIO, true);
 	obs_data_set_default_string(settings, "web_control_url", "");
+	ndi_ptz_get_defaults(settings);
 	obs_log(LOG_DEBUG, "-ndi_source_getdefaults(…)");
 }
 
@@ -381,35 +400,124 @@ void ndi_source_thread_process_audio3(ndi_source_config_t *config, NDIlib_audio_
 void ndi_source_thread_process_video2(ndi_source_t *source, NDIlib_video_frame_v2_t *ndi_video_frame,
 				      obs_source *obs_source, obs_source_frame *obs_video_frame);
 
-void update_web_control_url(ndi_source_t *s, NDIlib_recv_instance_t ndi_receiver)
+struct web_control_url_task_t {
+	obs_weak_source_t *weak_source;
+	std::string url;
+	// First poll since the receiver was (re)created: log the URL even when the setting already matches
+	bool first_poll;
+};
+
+// Runs on the OBS UI thread, the same thread that applies settings edits from the properties dialog.
+static void apply_web_control_url(void *param)
+{
+	auto task = static_cast<web_control_url_task_t *>(param);
+	// The source may have been removed while this task was queued
+	obs_source_t *obs_source = obs_weak_source_get_source(task->weak_source);
+	obs_weak_source_release(task->weak_source);
+
+	if (obs_source) {
+		if (!task->url.empty()) {
+			// Already checked as printable ASCII on the receiver thread, so it is safe to log
+			QUrl url = QUrl::fromEncoded(QByteArray::fromStdString(task->url), QUrl::StrictMode);
+			if (!url.isValid() || url.host().isEmpty()) {
+				obs_log(LOG_WARNING,
+					"WARN-428 - '%s' - Ignoring invalid Web Control URL reported by the NDI source: %s",
+					obs_source_get_name(obs_source), task->url.c_str());
+				task->url.clear();
+			}
+		}
+
+		obs_data_t *settings = obs_source_get_settings(obs_source);
+		bool changed = task->url != obs_data_get_string(settings, "web_control_url");
+		obs_data_release(settings);
+
+		if (changed || task->first_poll) {
+			auto obs_source_name = obs_source_get_name(obs_source);
+			if (!task->url.empty()) {
+				obs_log(LOG_INFO, "'%s' - This NDI source has a Web Control URL: %s", obs_source_name,
+					task->url.c_str());
+			} else {
+				// This device does not currently support a configuration user interface.
+				obs_log(LOG_INFO, "'%s' - This NDI source does not have Web Control URL.",
+					obs_source_name);
+			}
+		}
+
+		if (changed) {
+			// obs_source_update() applies the change and emits the source's "update" signal so other plugins can react
+			obs_data_t *update = obs_data_create();
+			obs_data_set_string(update, "web_control_url", task->url.c_str());
+			obs_source_update(obs_source, update);
+			obs_data_release(update);
+		}
+		obs_source_release(obs_source);
+	}
+
+	delete task;
+}
+
+// Longest Web Control URL accepted from the NDI SDK; anything longer is treated as unusable
+static constexpr size_t web_control_url_max_length = 2048;
+
+// Some senders report a Web Control URL that is not a usable URL (#1545). Only accept printable ASCII
+// starting with http:// or https://; everything else is treated as "no URL".
+static bool is_usable_web_control_url(const char *p_url, size_t length)
+{
+	if (length >= web_control_url_max_length) {
+		return false;
+	}
+	for (size_t i = 0; i < length; i++) {
+		auto c = (unsigned char)p_url[i];
+		if (c < 0x21 || c > 0x7e) {
+			return false;
+		}
+	}
+	return astrcmpi_n(p_url, "http://", 7) == 0 || astrcmpi_n(p_url, "https://", 8) == 0;
+}
+
+// Called on the NDI receiver thread. It must not touch the source's settings or call obs_source_update() here:
+// that re-enters ndi_source_update() on this thread, racing the UI thread over s->config and the settings data.
+// last_url is the value last handed to the UI thread (nullopt after a receiver reset, so the first poll always
+// syncs the settings with what the new receiver reports, and logs it).
+void poll_web_control_url(ndi_source_t *s, NDIlib_recv_instance_t ndi_receiver, std::optional<std::string> &last_url)
 {
 	const char *p_url = ndiLib->recv_get_web_control(ndi_receiver);
-	std::string new_url = p_url ? p_url : "";
+	std::string new_url;
+	// Hex dump of a rejected URL, so a bad value can be reported without logging raw bytes
+	char rejected_hex[32 * 3 + 1] = "";
+	size_t rejected_length = 0;
 	if (p_url) {
+		// Bounded: never read past web_control_url_max_length if the string is not terminated
+		size_t length = strnlen(p_url, web_control_url_max_length);
+		if (is_usable_web_control_url(p_url, length)) {
+			new_url.assign(p_url, length);
+		} else if (length > 0) {
+			rejected_length = length;
+			size_t dump_length = length < 32 ? length : 32;
+			for (size_t i = 0; i < dump_length; i++) {
+				snprintf(rejected_hex + i * 3, 4, "%02x ", (unsigned char)p_url[i]);
+			}
+		}
+		// Always free the SDK's string, even when it was rejected
 		ndiLib->recv_free_string(ndi_receiver, p_url);
 	}
 
-	// This is polled, so only update (and log) when the URL changed
-	obs_data_t *settings = obs_source_get_settings(s->obs_source);
-	bool changed = new_url != obs_data_get_string(settings, "web_control_url");
-	obs_data_release(settings);
-	if (!changed) {
+	const bool first_poll = !last_url;
+	if (!first_poll && *last_url == new_url) {
 		return;
 	}
+	last_url = new_url;
 
-	auto obs_source_name = obs_source_get_name(s->obs_source);
-	if (!new_url.empty()) {
-		obs_log(LOG_INFO, "'%s' - This NDI source has a Web Control URL: %s", obs_source_name, new_url.c_str());
-	} else {
-		// This device does not currently support a configuration user interface.
-		obs_log(LOG_INFO, "'%s' - This NDI source does not have Web Control URL.", obs_source_name);
+	if (rejected_length > 0) {
+		obs_log(LOG_WARNING,
+			"WARN-427 - '%s' - Ignoring unusable Web Control URL reported by the NDI source (length=%zu%s, first bytes: %s)",
+			obs_source_get_name(s->obs_source), rejected_length,
+			rejected_length >= web_control_url_max_length ? "+" : "", rejected_hex);
 	}
 
-	// obs_source_update() applies the change and emits the source's "update" signal so other plugins can react
-	obs_data_t *update = obs_data_create();
-	obs_data_set_string(update, "web_control_url", new_url.c_str());
-	obs_source_update(s->obs_source, update);
-	obs_data_release(update);
+	auto task =
+		new web_control_url_task_t{obs_source_get_weak_source(s->obs_source), std::move(new_url), first_poll};
+	obs_queue_task(OBS_TASK_UI, apply_web_control_url, task, false);
 }
 
 void *ndi_source_thread(void *data)
@@ -419,7 +527,6 @@ void *ndi_source_thread(void *data)
 	obs_log(LOG_DEBUG, "'%s' +ndi_source_thread(…)", obs_source_name);
 
 	auto config = Config::Current();
-	ptz_t ptz;
 	NDIlib_tally_t tally;
 
 	obs_source_audio obs_audio_frame = {};
@@ -441,11 +548,35 @@ void *ndi_source_thread(void *data)
 
 	const auto web_control_poll_interval = std::chrono::seconds(1);
 	auto web_control_last_poll = std::chrono::steady_clock::time_point{};
+	std::optional<std::string> web_control_last_url;
 
 	//
 	// Main NDI receiver loop: BEGIN
 	//
 	while (s->running) {
+
+		// If the property dialog is open, update the list of NDI sources if changed
+		// if (s->config.properties_dialog_open && s->config.properties_dialog_open->load()) {
+		if (s->properties_dialog_open && s->properties_dialog_open->load() > 0) {
+			if (s->update_properties.exchange(false)) {
+				auto properties = ndi_source_getproperties(s);
+				auto source_list_property = obs_properties_get(properties, PROP_SOURCE);
+				obs_property_list_clear(source_list_property);
+				auto ndi_sources = network_monitor->getNDISourceList();
+				for (auto &source : ndi_sources) {
+					obs_property_list_add_string(source_list_property, source.c_str(),
+								     source.c_str());
+				}
+				auto settings = obs_source_get_settings(s->obs_source);
+				std::string status = network_monitor->getReceiverStatus(s->ndi_receiver_info);
+				obs_data_set_string(settings, PROP_STATUS, status.c_str());
+				obs_source_update_properties(s->obs_source);
+				obs_log(LOG_DEBUG,
+					"'%s' ndi_source_thread: Property dialog open; Updated NDI source list",
+					obs_source_name);
+			}
+		}
+
 		//
 		// reset_ndi_receiver: BEGIN
 		//
@@ -526,6 +657,7 @@ void *ndi_source_thread(void *data)
 				obs_log(LOG_DEBUG,
 					"'%s' ndi_source_thread: reset_ndi_receiver: ndiLib->recv_destroy(ndi_receiver)",
 					obs_source_name);
+				network_monitor->setReceiver(s->obs_source, (NDIlib_recv_instance_t) nullptr);
 				ndiLib->recv_destroy(ndi_receiver);
 				ndi_receiver = nullptr;
 			}
@@ -541,6 +673,9 @@ void *ndi_source_thread(void *data)
 			ndi_receiver = ndiLib->recv_create_v3(&recv_desc);
 			// Poll the new receiver's Web Control URL as soon as it connects
 			web_control_last_poll = {};
+			web_control_last_url.reset();
+
+			network_monitor->setReceiver(s->obs_source, ndi_receiver);
 
 			obs_log(LOG_DEBUG,
 				"'%s' ndi_source_thread: reset_ndi_receiver: -ndi_receiver = ndiLib->recv_create_v3(&recv_desc)",
@@ -643,27 +778,7 @@ void *ndi_source_thread(void *data)
 		auto now = std::chrono::steady_clock::now();
 		if (now - web_control_last_poll >= web_control_poll_interval) {
 			web_control_last_poll = now;
-			update_web_control_url(s, ndi_receiver);
-		}
-
-		//
-		// Change PTZ: Realtime updated from Source settings UI
-		//
-		if (s->config.ptz.enabled) {
-			const static float tollerance = 0.001f;
-			if (fabs(s->config.ptz.pan - ptz.pan) > tollerance ||
-			    fabs(s->config.ptz.tilt - ptz.tilt) > tollerance ||
-			    fabs(s->config.ptz.zoom - ptz.zoom) > tollerance) {
-				ptz = s->config.ptz;
-				if (ndiLib->recv_ptz_is_supported(ndi_receiver)) {
-					obs_log(LOG_DEBUG,
-						"'%s' ndi_source_thread: ptz changed; Sending PTZ pan=%f, tilt=%f, zoom=%f",
-						obs_source_name, //
-						ptz.pan, ptz.tilt, ptz.zoom);
-					ndiLib->recv_ptz_pan_tilt(ndi_receiver, ptz.pan, ptz.tilt);
-					ndiLib->recv_ptz_zoom(ndi_receiver, ptz.zoom);
-				}
-			}
+			poll_web_control_url(s, ndi_receiver, web_control_last_url);
 		}
 
 		//
@@ -707,17 +822,23 @@ void *ndi_source_thread(void *data)
 			// AUDIO
 			//
 			audio_frame = {};
+			uint64_t t0 = os_gettime_ns();
 			ndiLib->framesync_capture_audio_v2(
 				ndi_frame_sync, &audio_frame,
 				0,     // "The desired sample rate. 0 to get the source value."
 				0,     // "The desired channel count. 0 to get the source value."
 				1024); // "The desired sample count. 0 to get the source value."
+			uint64_t t1 = os_gettime_ns();
+
 			// Note: "This function will always return data immediately, inserting silence if no current audio data is present."
 			if (audio_frame.p_data && (audio_frame.timestamp > timestamp_audio)) {
 				timestamp_audio = audio_frame.timestamp;
 				// obs_log(LOG_DEBUG, "%s: New Audio Frame (Framesync ON): ts=%d tc=%d", obs_source_name, audio_frame.timestamp, audio_frame.timecode);
 				ndi_source_thread_process_audio3(&s->config, &audio_frame, s->obs_source,
 								 &obs_audio_frame);
+				uint64_t t2 = os_gettime_ns();
+				if (s->ndi_receiver_info)
+					s->ndi_receiver_info->receive_audio_frame(t0, t1, t2, audio_frame);
 			}
 			ndiLib->framesync_free_audio_v2(ndi_frame_sync, &audio_frame);
 
@@ -725,12 +846,17 @@ void *ndi_source_thread(void *data)
 			// VIDEO
 			//
 			video_frame = {};
+			t0 = os_gettime_ns();
 			ndiLib->framesync_capture_video(ndi_frame_sync, &video_frame,
 							NDIlib_frame_format_type_progressive);
+			t1 = os_gettime_ns();
 			if (video_frame.p_data && (video_frame.timestamp > timestamp_video)) {
 				timestamp_video = video_frame.timestamp;
 				// obs_log(LOG_DEBUG, "%s: New Video Frame (Framesync ON): ts=%d tc=%d", obs_source_name, video_frame.timestamp, video_frame.timecode);
 				ndi_source_thread_process_video2(s, &video_frame, s->obs_source, &obs_video_frame);
+				uint64_t t2 = os_gettime_ns();
+				if (s->ndi_receiver_info)
+					s->ndi_receiver_info->receive_video_frame(t0, t1, t2, video_frame);
 			}
 			ndiLib->framesync_free_video(ndi_frame_sync, &video_frame);
 
@@ -740,9 +866,10 @@ void *ndi_source_thread(void *data)
 			//
 			// !ndi_frame_sync
 			//
+			uint64_t t0 = os_gettime_ns();
 			frame_received =
 				ndiLib->recv_capture_v3(ndi_receiver, &video_frame, &audio_frame, nullptr, 100);
-
+			uint64_t t1 = os_gettime_ns();
 			if (frame_received == NDIlib_frame_type_audio) {
 				//
 				// AUDIO
@@ -750,7 +877,9 @@ void *ndi_source_thread(void *data)
 				// obs_log(LOG_DEBUG, "%s: New Audio Frame (Framesync OFF): ts=%d tc=%d", obs_source_name, audio_frame.timestamp, audio_frame.timecode);
 				ndi_source_thread_process_audio3(&s->config, &audio_frame, s->obs_source,
 								 &obs_audio_frame);
-
+				uint64_t t2 = os_gettime_ns();
+				if (s->ndi_receiver_info)
+					s->ndi_receiver_info->receive_audio_frame(t0, t1, t2, audio_frame);
 				ndiLib->recv_free_audio_v3(ndi_receiver, &audio_frame);
 				continue;
 			}
@@ -761,8 +890,10 @@ void *ndi_source_thread(void *data)
 				//
 				// obs_log(LOG_DEBUG, "%s: New Video Frame (Framesync OFF): ts=%d tc=%d", obs_source_name, video_frame.timestamp, video_frame.timecode);
 				ndi_source_thread_process_video2(s, &video_frame, s->obs_source, &obs_video_frame);
-
+				uint64_t t2 = os_gettime_ns();
 				ndiLib->recv_free_video_v2(ndi_receiver, &video_frame);
+				if (s->ndi_receiver_info)
+					s->ndi_receiver_info->receive_video_frame(t0, t1, t2, video_frame);
 				continue;
 			}
 
@@ -790,6 +921,7 @@ void *ndi_source_thread(void *data)
 		if (ndiLib) {
 			obs_log(LOG_DEBUG, "'%s' ndi_source_thread: ndiLib->recv_destroy(ndi_receiver)",
 				obs_source_name);
+			network_monitor->setReceiver(s->obs_source, (NDIlib_recv_instance_t) nullptr);
 			ndiLib->recv_destroy(ndi_receiver);
 		}
 		obs_log(LOG_DEBUG, "'%s' ndi_source_thread: Reset NDI Receiver", obs_source_name);
@@ -972,6 +1104,8 @@ void ndi_source_update(void *data, obs_data_t *settings)
 	}
 
 	s->config.ndi_source_name = bstrdup(new_ndi_source_name);
+	if (s->ndi_receiver_info)
+		s->ndi_receiver_info->set_ndi_name(s->config.ndi_source_name);
 
 	auto new_bandwidth = (int)obs_data_get_int(settings, PROP_BANDWIDTH);
 	reset_ndi_receiver |= (s->config.bandwidth != new_bandwidth);
@@ -1120,11 +1254,7 @@ void ndi_source_update(void *data, obs_data_t *settings)
 	s->config.audio_enabled = obs_data_get_bool(settings, PROP_AUDIO);
 	obs_source_set_audio_active(obs_source, s->config.audio_enabled);
 
-	bool ptz_enabled = obs_data_get_bool(settings, PROP_PTZ);
-	float pan = (float)obs_data_get_double(settings, PROP_PAN);
-	float tilt = (float)obs_data_get_double(settings, PROP_TILT);
-	float zoom = (float)obs_data_get_double(settings, PROP_ZOOM);
-	s->config.ptz = ptz_t(ptz_enabled, pan, tilt, zoom);
+	ndi_ptz_update_settings(s->ptz_dev, settings);
 
 	// Update tally status
 	s->config.tally.on_preview = tally_on_preview(obs_source);
@@ -1233,6 +1363,7 @@ void on_ndi_source_renamed(void *data, calldata_t *)
 	auto s = (ndi_source_t *)data;
 	auto obs_source_name = obs_source_get_name(s->obs_source);
 	new_ndi_receiver_name(obs_source_name, &(s->config.ndi_receiver_name));
+	ndi_ptz_source_renamed(s->ptz_dev);
 	s->config.reset_ndi_receiver = true;
 	obs_log(LOG_DEBUG, "'%s' on_ndi_source_renamed: new ndi_receiver_name='%s'", obs_source_name,
 		s->config.ndi_receiver_name);
@@ -1246,9 +1377,17 @@ void *ndi_source_create(obs_data_t *settings, obs_source_t *obs_source)
 	auto s = (ndi_source_t *)bzalloc(sizeof(ndi_source_t));
 	s->obs_source = obs_source;
 	new_ndi_receiver_name(obs_source_name, &(s->config.ndi_receiver_name));
+	s->ptz_dev = ndi_ptz_create(obs_source);
 
 	auto sh = obs_source_get_signal_handler(s->obs_source);
 	signal_handler_connect(sh, "rename", on_ndi_source_renamed, s);
+
+	s->ndi_receiver_info = network_monitor->registerReceiver(obs_source);
+
+	s->properties_dialog_open = std::make_shared<std::atomic<unsigned int>>(0u);
+	s->update_properties = true;
+	s->change_notifier = new ChangeNotifier([s]() { s->update_properties.store(true); });
+	s->ndi_receiver_info->registerChangeNotifier(s->change_notifier, "ndi-source");
 	ndi_source_update(s, settings);
 
 	obs_log(LOG_DEBUG, "'%s' -ndi_source_create(…)", obs_source_name);
@@ -1265,7 +1404,17 @@ void ndi_source_destroy(void *data)
 	auto sh = obs_source_get_signal_handler(s->obs_source);
 	signal_handler_disconnect(sh, "rename", on_ndi_source_renamed, s);
 	ndi_source_thread_stop(s);
+	ndi_ptz_destroy(s->ptz_dev);
+	s->ptz_dev = nullptr;
 
+	if (s->change_notifier) {
+		if (s->ndi_receiver_info)
+			s->ndi_receiver_info->unregisterChangeNotifier(s->change_notifier, "ndi-source");
+		delete s->change_notifier;
+		s->change_notifier = nullptr;
+	}
+
+	network_monitor->unregisterReceiver(s->obs_source);
 	if (s->config.ndi_receiver_name) {
 		bfree(s->config.ndi_receiver_name);
 		s->config.ndi_receiver_name = nullptr;

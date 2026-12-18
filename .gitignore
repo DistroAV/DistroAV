@@ -18,6 +18,8 @@
 !CMakePresets.json
 !LICENSE
 !README.md
+!AI_DISCLOSURE.md
+!CONTRIBUTING.md
 
 # Exclude lock files
 *.lock.json
@@ -44,3 +46,8 @@ scratch/
 !/CI
 !/lib
 !/tools
+
+# Except for the integration test suite
+!/tests
+!/scripts
+__pycache__/
