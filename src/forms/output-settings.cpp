@@ -21,6 +21,7 @@
 #include "plugin-main.h"
 #include "main-output.h"
 #include "preview-output.h"
+#include "../network-monitor-dialog.h"
 #include "update.h"
 #include "../config-notifier.h"
 
@@ -32,12 +33,17 @@
 #include <QPointer>
 #include <QPushButton>
 #include <QRegularExpression>
+#include <QAbstractButton>
 
 OutputSettings::OutputSettings(QWidget *parent) : QDialog(parent), ui(new Ui::OutputSettings)
 {
 	ui->setupUi(this);
 
 	connect(ui->buttonBox, SIGNAL(accepted()), this, SLOT(onFormAccepted()));
+
+	// Add an Apply button that applies changes but keeps the dialog open.
+	QAbstractButton *applyButton = ui->buttonBox->addButton(QDialogButtonBox::Apply);
+	connect(applyButton, &QAbstractButton::clicked, this, &OutputSettings::onFormAccepted);
 
 	// Listen for external config changes so the dialog can update while visible.
 	connect(ConfigNotifier::instance(), &ConfigNotifier::configChanged, this, &OutputSettings::onConfigChanged);
@@ -101,6 +107,13 @@ OutputSettings::OutputSettings(QWidget *parent) : QDialog(parent), ui(new Ui::Ou
 			    : (ndiVersionShort.isEmpty()
 				       ? QString("Not loaded (need %1+)").arg(PLUGIN_MIN_NDI_VERSION)
 				       : QString("Too old (%1 < %2)").arg(ndiVersionShort, PLUGIN_MIN_NDI_VERSION)));
+
+	auto *networkMonitorButton = new QPushButton(tr("Network Monitor"), this);
+	networkMonitorButton->setSizePolicy(QSizePolicy::Minimum, QSizePolicy::Fixed);
+	networkMonitorButton->adjustSize();
+	networkMonitorButton->setFixedWidth(networkMonitorButton->sizeHint().width());
+	ui->horizontalLayoutFooter->insertWidget(0, networkMonitorButton);
+	connect(networkMonitorButton, &QPushButton::clicked, this, []() { open_network_monitor_dialog(); });
 
 	// DistroAV Section Logic
 	// Check For Update Button
@@ -366,6 +379,14 @@ void OutputSettings::onConfigChanged()
 void OutputSettings::refreshUI()
 {
 	auto config = Config::Current();
+	// S/D/R indicators: green = yes, red = no, grey = unknown (Network Monitor off).
+	const bool monitorOn = network_monitor && network_monitor->isEnabled();
+	auto applyIndicator = [this, monitorOn](QLabel *label, bool yes) {
+		const char *color = !monitorOn ? "#757575" : (yes ? "#2e7d32" : "#c62828");
+		label->setStyleSheet(QString("QWidget { color: %1; padding:0; }").arg(color));
+		label->setToolTip(monitorOn ? tr("Green S = Sending, D = Discoverable and R = Received.")
+					    : tr("Network monitor is off"));
+	};
 
 	// Enable Output (Main & Preview) settings as long as Main Output can be supported.
 
@@ -389,6 +410,10 @@ void OutputSettings::refreshUI()
 	ui->mainOutputGroupBox->setChecked(config->OutputEnabled);
 	ui->mainOutputName->setText(config->OutputName);
 	ui->mainOutputGroups->setText(config->OutputGroups);
+	auto mainSendInfo = network_monitor->getSenderInfo("NDI Main Output");
+	applyIndicator(ui->mainOutputSending, mainSendInfo != nullptr);
+	applyIndicator(ui->mainOutputDiscoverable, mainSendInfo && mainSendInfo->is_discoverable());
+	applyIndicator(ui->mainOutputReceiving, mainSendInfo && mainSendInfo->get_receivers() > 0);
 
 	auto lastError = main_output_last_error();
 	ui->mainOutputLastError->setText(lastError);
@@ -410,6 +435,10 @@ void OutputSettings::refreshUI()
 	ui->previewOutputGroupBox->setChecked(config->PreviewOutputEnabled);
 	ui->previewOutputName->setText(config->PreviewOutputName);
 	ui->previewOutputGroups->setText(config->PreviewOutputGroups);
+	auto previewSendInfo = network_monitor->getSenderInfo("NDI Preview Output");
+	applyIndicator(ui->previewOutputSending, previewSendInfo != nullptr);
+	applyIndicator(ui->previewOutputDiscoverable, previewSendInfo && previewSendInfo->is_discoverable());
+	applyIndicator(ui->previewOutputReceiving, previewSendInfo && previewSendInfo->get_receivers() > 0);
 
 	ui->tallyProgramCheckBox->setChecked(config->TallyProgramEnabled);
 	ui->tallyPreviewCheckBox->setChecked(config->TallyPreviewEnabled);
