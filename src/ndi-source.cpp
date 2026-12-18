@@ -21,11 +21,14 @@
 
 #include <util/platform.h>
 #include <util/threading.h>
+#include <util/dstr.h>
 
 #include <QDesktopServices>
 #include <QUrl>
 
 #include <chrono>
+#include <cstring>
+#include <optional>
 #include <string>
 #include <thread>
 
@@ -409,35 +412,124 @@ void ndi_source_thread_process_audio3(ndi_source_config_t *config, NDIlib_audio_
 void ndi_source_thread_process_video2(ndi_source_t *source, NDIlib_video_frame_v2_t *ndi_video_frame,
 				      obs_source *obs_source, obs_source_frame *obs_video_frame);
 
-void update_web_control_url(ndi_source_t *s, NDIlib_recv_instance_t ndi_receiver)
+struct web_control_url_task_t {
+	obs_weak_source_t *weak_source;
+	std::string url;
+	// First poll since the receiver was (re)created: log the URL even when the setting already matches
+	bool first_poll;
+};
+
+// Runs on the OBS UI thread, the same thread that applies settings edits from the properties dialog.
+static void apply_web_control_url(void *param)
+{
+	auto task = static_cast<web_control_url_task_t *>(param);
+	// The source may have been removed while this task was queued
+	obs_source_t *obs_source = obs_weak_source_get_source(task->weak_source);
+	obs_weak_source_release(task->weak_source);
+
+	if (obs_source) {
+		if (!task->url.empty()) {
+			// Already checked as printable ASCII on the receiver thread, so it is safe to log
+			QUrl url = QUrl::fromEncoded(QByteArray::fromStdString(task->url), QUrl::StrictMode);
+			if (!url.isValid() || url.host().isEmpty()) {
+				obs_log(LOG_WARNING,
+					"WARN-428 - '%s' - Ignoring invalid Web Control URL reported by the NDI source: %s",
+					obs_source_get_name(obs_source), task->url.c_str());
+				task->url.clear();
+			}
+		}
+
+		obs_data_t *settings = obs_source_get_settings(obs_source);
+		bool changed = task->url != obs_data_get_string(settings, "web_control_url");
+		obs_data_release(settings);
+
+		if (changed || task->first_poll) {
+			auto obs_source_name = obs_source_get_name(obs_source);
+			if (!task->url.empty()) {
+				obs_log(LOG_INFO, "'%s' - This NDI source has a Web Control URL: %s", obs_source_name,
+					task->url.c_str());
+			} else {
+				// This device does not currently support a configuration user interface.
+				obs_log(LOG_INFO, "'%s' - This NDI source does not have Web Control URL.",
+					obs_source_name);
+			}
+		}
+
+		if (changed) {
+			// obs_source_update() applies the change and emits the source's "update" signal so other plugins can react
+			obs_data_t *update = obs_data_create();
+			obs_data_set_string(update, "web_control_url", task->url.c_str());
+			obs_source_update(obs_source, update);
+			obs_data_release(update);
+		}
+		obs_source_release(obs_source);
+	}
+
+	delete task;
+}
+
+// Longest Web Control URL accepted from the NDI SDK; anything longer is treated as unusable
+static constexpr size_t web_control_url_max_length = 2048;
+
+// Some senders report a Web Control URL that is not a usable URL (#1545). Only accept printable ASCII
+// starting with http:// or https://; everything else is treated as "no URL".
+static bool is_usable_web_control_url(const char *p_url, size_t length)
+{
+	if (length >= web_control_url_max_length) {
+		return false;
+	}
+	for (size_t i = 0; i < length; i++) {
+		auto c = (unsigned char)p_url[i];
+		if (c < 0x21 || c > 0x7e) {
+			return false;
+		}
+	}
+	return astrcmpi_n(p_url, "http://", 7) == 0 || astrcmpi_n(p_url, "https://", 8) == 0;
+}
+
+// Called on the NDI receiver thread. It must not touch the source's settings or call obs_source_update() here:
+// that re-enters ndi_source_update() on this thread, racing the UI thread over s->config and the settings data.
+// last_url is the value last handed to the UI thread (nullopt after a receiver reset, so the first poll always
+// syncs the settings with what the new receiver reports, and logs it).
+void poll_web_control_url(ndi_source_t *s, NDIlib_recv_instance_t ndi_receiver, std::optional<std::string> &last_url)
 {
 	const char *p_url = ndiLib->recv_get_web_control(ndi_receiver);
-	std::string new_url = p_url ? p_url : "";
+	std::string new_url;
+	// Hex dump of a rejected URL, so a bad value can be reported without logging raw bytes
+	char rejected_hex[32 * 3 + 1] = "";
+	size_t rejected_length = 0;
 	if (p_url) {
+		// Bounded: never read past web_control_url_max_length if the string is not terminated
+		size_t length = strnlen(p_url, web_control_url_max_length);
+		if (is_usable_web_control_url(p_url, length)) {
+			new_url.assign(p_url, length);
+		} else if (length > 0) {
+			rejected_length = length;
+			size_t dump_length = length < 32 ? length : 32;
+			for (size_t i = 0; i < dump_length; i++) {
+				snprintf(rejected_hex + i * 3, 4, "%02x ", (unsigned char)p_url[i]);
+			}
+		}
+		// Always free the SDK's string, even when it was rejected
 		ndiLib->recv_free_string(ndi_receiver, p_url);
 	}
 
-	// This is polled, so only update (and log) when the URL changed
-	obs_data_t *settings = obs_source_get_settings(s->obs_source);
-	bool changed = new_url != obs_data_get_string(settings, "web_control_url");
-	obs_data_release(settings);
-	if (!changed) {
+	const bool first_poll = !last_url;
+	if (!first_poll && *last_url == new_url) {
 		return;
 	}
+	last_url = new_url;
 
-	auto obs_source_name = obs_source_get_name(s->obs_source);
-	if (!new_url.empty()) {
-		obs_log(LOG_INFO, "'%s' - This NDI source has a Web Control URL: %s", obs_source_name, new_url.c_str());
-	} else {
-		// This device does not currently support a configuration user interface.
-		obs_log(LOG_INFO, "'%s' - This NDI source does not have Web Control URL.", obs_source_name);
+	if (rejected_length > 0) {
+		obs_log(LOG_WARNING,
+			"WARN-427 - '%s' - Ignoring unusable Web Control URL reported by the NDI source (length=%zu%s, first bytes: %s)",
+			obs_source_get_name(s->obs_source), rejected_length,
+			rejected_length >= web_control_url_max_length ? "+" : "", rejected_hex);
 	}
 
-	// obs_source_update() applies the change and emits the source's "update" signal so other plugins can react
-	obs_data_t *update = obs_data_create();
-	obs_data_set_string(update, "web_control_url", new_url.c_str());
-	obs_source_update(s->obs_source, update);
-	obs_data_release(update);
+	auto task =
+		new web_control_url_task_t{obs_source_get_weak_source(s->obs_source), std::move(new_url), first_poll};
+	obs_queue_task(OBS_TASK_UI, apply_web_control_url, task, false);
 }
 
 void *ndi_source_thread(void *data)
@@ -469,6 +561,7 @@ void *ndi_source_thread(void *data)
 
 	const auto web_control_poll_interval = std::chrono::seconds(1);
 	auto web_control_last_poll = std::chrono::steady_clock::time_point{};
+	std::optional<std::string> web_control_last_url;
 
 	//
 	// Main NDI receiver loop: BEGIN
@@ -593,6 +686,7 @@ void *ndi_source_thread(void *data)
 			ndi_receiver = ndiLib->recv_create_v3(&recv_desc);
 			// Poll the new receiver's Web Control URL as soon as it connects
 			web_control_last_poll = {};
+			web_control_last_url.reset();
 
 			network_monitor->setReceiver(s->obs_source, ndi_receiver);
 
@@ -697,7 +791,7 @@ void *ndi_source_thread(void *data)
 		auto now = std::chrono::steady_clock::now();
 		if (now - web_control_last_poll >= web_control_poll_interval) {
 			web_control_last_poll = now;
-			update_web_control_url(s, ndi_receiver);
+			poll_web_control_url(s, ndi_receiver, web_control_last_url);
 		}
 
 		//
