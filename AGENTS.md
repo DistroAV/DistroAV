@@ -2,8 +2,11 @@
 
 DistroAV is a C++ OBS Studio plugin (native module, `distroav.dll`/`.so`/`.plugin`)
 that sends/receives video+audio over NDI. It links against libobs, Qt6 Widgets,
-and the NDI SDK (vendored headers in [`lib/ndi/`](lib/ndi)). No test suite exists;
-correctness is verified by building and exercising the plugin inside OBS.
+and the NDI SDK (vendored headers in [`lib/ndi/`](lib/ndi)). There are no unit
+tests; an integration suite in [`tests/integration/`](tests/integration) (pytest)
+starts a real OBS with the built plugin and checks it over obs-websocket and NDI
+(see "Integration tests" below). Beyond that, correctness is verified by
+building and exercising the plugin inside OBS.
 
 For anything not covered here, see [docs/agent_docs/architecture.md](docs/agent_docs/architecture.md)
 and [docs/agent_docs/build-system.md](docs/agent_docs/build-system.md).
@@ -51,6 +54,34 @@ will self-elevate via a UAC prompt. Run each step separately when iterating rath
 than the chained one-liner, so a build failure doesn't fall through to installing
 stale output.
 
+## Integration tests
+
+Python/pytest suite in [`tests/integration/`](tests/integration); setup, variables
+and platform notes are in its [README](tests/integration/README.md). It does not
+build the plugin: build it first (`windows-ci-x64` preset, `RelWithDebInfo`), then
+
+```powershell
+.\scripts\run-integration-tests.ps1 -v
+```
+
+(`scripts/run-integration-tests.sh` on Linux/macOS). Arguments go to pytest.
+
+- It tests the newest non-`Debug` build in `build_*/rundir/<config>`, and stops
+  if that build is older than `src/`, `data/locale/`, `CMakeLists.txt` or
+  `buildspec.json`: rebuild, never work around it with `DISTROAV_ALLOW_STALE=1`
+  unless asked. It never builds for you.
+- On Windows, with no `DISTROAV_OBS_BINARY`, it downloads the latest OBS Studio
+  release from GitHub into `%USERPROFILE%\.distroav-it` (first run only, about
+  225 MiB; Windows may show a firewall prompt the first time that OBS starts).
+- A run takes about two minutes and opens OBS windows. If a run is interrupted
+  it can leave an OBS running: the next run refuses to start and prints the
+  `taskkill` command to stop it. Stop only OBS processes the suite started.
+- One run at a time: a second run is refused while the first's OBS is running.
+  That OBS is not a stray, so do not stop it.
+- Changes to the suite itself go under `tests/integration/` and `scripts/`; the
+  helpers that decide what is tested (`plugin_build.py`, `obs_provision.py`)
+  have OBS-free tests alongside them.
+
 ## Lint / format (CI-enforced on Linux/macOS runners; scripted locally on any OS)
 
 `clang-format` (C/C++/ObjC, config in [`.clang-format`](.clang-format) — the file
@@ -80,12 +111,15 @@ covers clang-format) on Linux/macOS/WSL.
 - [`src/main-output.cpp`](src/main-output.cpp) / [`src/preview-output.cpp`](src/preview-output.cpp) — OBS→NDI program/preview outputs.
 - [`src/ndi-filter.cpp`](src/ndi-filter.cpp) — per-source "dedicated NDI output" filter.
 - [`src/ndi-finder.cpp`](src/ndi-finder.cpp) — locates/loads the NDI runtime at startup.
+- [`src/ndi-ptz.cpp`](src/ndi-ptz.cpp) — PTZ for the NDI source: implements the obs-ptz
+  PTZ Device API on the source's proc/signal handlers.
 - [`src/config.cpp`](src/config.cpp) — plugin settings, persisted to OBS's `global.ini`.
 - [`src/forms/`](src/forms) — Qt Widgets dialogs (`.ui` + code-behind).
 - [`src/obs-support/`](src/obs-support) — OBS C-API/Qt glue helpers.
 - NDI send/receive runs on dedicated worker threads, separate from the Qt UI
   thread — see the threading note in `docs/agent_docs/architecture.md` before
   touching source/output code; cross-thread state bugs here have a real history.
+  PTZ must never run on the source's frame thread or use its receiver.
 
 ## Performance (top priority)
 
