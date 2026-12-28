@@ -505,6 +505,8 @@ bool obs_module_load(void)
 						main_output_init();
 						preview_output_init();
 					}
+				} else if (event == OBS_FRONTEND_EVENT_THEME_CHANGED) {
+					output_settings->updateThemeIcons();
 				}
 			},
 			nullptr);

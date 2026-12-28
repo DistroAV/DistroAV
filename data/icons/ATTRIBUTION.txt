@@ -36,6 +36,9 @@ https://www.svgrepo.com/svg/452188/discord
 github.svg
 https://www.svgrepo.com/svg/452211/github
 
+github-dark.svg
+Dark-theme variant of github.svg
+
 =====
 
 COLLECTION: Flat Colored Interface Icons

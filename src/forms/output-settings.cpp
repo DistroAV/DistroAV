@@ -36,6 +36,30 @@
 #include <QStyle>
 #include <QToolButton>
 
+static QIcon loadModuleIcon(const char *relative_path)
+{
+	char *module_path = obs_module_file(relative_path);
+	if (!module_path)
+		return QIcon();
+
+	const QIcon icon(QString::fromUtf8(module_path));
+	bfree(module_path);
+	return icon;
+}
+
+void OutputSettings::updateThemeIcons()
+{
+	const bool darkTheme = QApplication::palette().color(QPalette::Window).lightness() < 128;
+	auto loadThemeIcon = [darkTheme](const char *light, const char *dark) {
+		return loadModuleIcon(darkTheme ? dark : light);
+	};
+	ui->toolButtonCheckForUpdate->setIcon(loadThemeIcon("icons/update.svg", "icons/update-dark.svg"));
+	ui->toolButtonInstallPlugin->setIcon(loadThemeIcon("icons/repair.svg", "icons/repair-dark.svg"));
+	ui->toolButtonGetNdi->setIcon(loadThemeIcon("icons/link.svg", "icons/link-dark.svg"));
+	ui->toolButtonInstallNdi->setIcon(loadThemeIcon("icons/repair.svg", "icons/repair-dark.svg"));
+	ui->toolButtonGithub->setIcon(loadThemeIcon("icons/github.svg", "icons/github-dark.svg"));
+}
+
 OutputSettings::OutputSettings(QWidget *parent) : QDialog(parent), ui(new Ui::OutputSettings)
 {
 	ui->setupUi(this);
@@ -47,31 +71,14 @@ OutputSettings::OutputSettings(QWidget *parent) : QDialog(parent), ui(new Ui::Ou
 		QMessageBox::information(this, QTStr("NDIPlugin.OutputSettings.NdiDisclaimer.Title"),
 					 QString::fromUtf8(NDI_IS_A_REGISTERED_TRADEMARK_TEXT));
 	});
-	auto loadModuleIcon = [](const char *relative_path) {
-		char *module_path = obs_module_file(relative_path);
-		if (!module_path)
-			return QIcon();
-
-		const QIcon icon(QString::fromUtf8(module_path));
-		bfree(module_path);
-		return icon;
-	};
 	ui->toolButtonWiki->setIcon(style()->standardIcon(QStyle::SP_DialogHelpButton));
 	ui->toolButtonDiscord->setIcon(loadModuleIcon("icons/discord.svg"));
-	ui->toolButtonGithub->setIcon(loadModuleIcon("icons/github.svg"));
 	ui->toolButtonDonate->setIcon(loadModuleIcon("icons/currency.svg"));
 	ui->toolButtonAutoUpdateInfo->setIcon(style()->standardIcon(QStyle::SP_MessageBoxInformation));
 	const auto autoUpdatePrivacyText = QTStr("NDIPlugin.OutputSettings.AutoUpdate.Privacy");
 	ui->toolButtonAutoUpdateInfo->setToolTip(autoUpdatePrivacyText);
 	ui->toolButtonAutoUpdateInfo->setAccessibleName(autoUpdatePrivacyText);
-	const bool darkTheme = palette().color(QPalette::Window).lightness() < 128;
-	auto loadThemeIcon = [&loadModuleIcon, darkTheme](const char *light, const char *dark) {
-		return loadModuleIcon(darkTheme ? dark : light);
-	};
-	ui->toolButtonCheckForUpdate->setIcon(loadThemeIcon("icons/update.svg", "icons/update-dark.svg"));
-	ui->toolButtonInstallPlugin->setIcon(loadThemeIcon("icons/repair.svg", "icons/repair-dark.svg"));
-	ui->toolButtonGetNdi->setIcon(loadThemeIcon("icons/link.svg", "icons/link-dark.svg"));
-	ui->toolButtonInstallNdi->setIcon(loadThemeIcon("icons/repair.svg", "icons/repair-dark.svg"));
+	updateThemeIcons();
 	const auto statusCheckIcon = style()->standardIcon(QStyle::SP_DialogApplyButton);
 	const auto statusCrossIcon = style()->standardIcon(QStyle::SP_MessageBoxCritical);
 	auto statusIcon = [statusCheckIcon, statusCrossIcon](bool ok) {
@@ -156,8 +163,7 @@ OutputSettings::OutputSettings(QWidget *parent) : QDialog(parent), ui(new Ui::Ou
 		    ndiVersionShort.isEmpty()
 			    ? QTStr("NDIPlugin.OutputSettings.Status.NotDetected")
 			    : QTStr(ndiVersionCheckResult ? "NDIPlugin.OutputSettings.Status.MeetsMinimum"
-							  : "NDIPlugin.OutputSettings.Status.BelowMinimum")
-				      .arg(PLUGIN_MIN_NDI_VERSION));
+							  : "NDIPlugin.OutputSettings.Status.BelowMinimum"));
 
 	// DistroAV Section Logic
 	// Check For Update Button
@@ -210,6 +216,14 @@ OutputSettings::OutputSettings(QWidget *parent) : QDialog(parent), ui(new Ui::Ou
 				if (pluginUpdateInfo.httpStatusCode == 400) {
 					errorText += QString("<br>") +
 						     QTStr("NDIPlugin.Update.CheckingForUpdate.Error.InvalidRequest");
+				} else if (pluginUpdateInfo.httpStatusCode == 0) {
+					errorText += QString("<br>") +
+						     QTStr("NDIPlugin.Update.CheckingForUpdate.Error.NoResponse");
+				} else if (!unsupportedBuild) {
+					errorText +=
+						QString("<br>") +
+						QTStr("NDIPlugin.Update.CheckingForUpdate.Error.UnexpectedResponse")
+							.arg(pluginUpdateInfo.httpStatusCode);
 				}
 
 				QMessageBox errorDialog(QMessageBox::Warning,
