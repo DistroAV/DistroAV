@@ -296,7 +296,10 @@ void SenderInfo::calculate_stats()
 		}
 
 		if (network_monitor) {
-			std::vector<std::string> ndi_source_list = network_monitor->getNDISourceList();
+			// The cached list, as NetworkMonitor calls this with its lock held:
+			// getNDISourceList() refreshes it once monitoring is switched off, and
+			// that waits for the finder.
+			std::vector<std::string> ndi_source_list = network_monitor->getCachedNDISourceList();
 			const NDIlib_source_t *source = ndiLib->send_get_source_name(m_sender);
 			std::string sourceName = source ? source->p_ndi_name : "";
 			bool discoverable = std::find(ndi_source_list.begin(), ndi_source_list.end(), sourceName) !=

@@ -45,6 +45,7 @@
 #include <QClipboard>
 #include <QGuiApplication>
 #include <QScreen>
+#include <QSignalBlocker>
 #include <QEvent>
 #include <QMessageBox>
 
@@ -66,6 +67,17 @@ protected:
 		return QObject::eventFilter(watched, event);
 	}
 };
+
+QString ndi_config_path()
+{
+#if defined(Q_OS_LINUX) || defined(Q_OS_MACOS)
+	const QString home = qEnvironmentVariableIsSet("HOME") ? QString::fromLocal8Bit(qgetenv("HOME"))
+							       : QDir::homePath();
+	return home + "/.ndi/ndi-config.v1.json";
+#else
+	return "C:\\ProgramData\\NDI\\ndi-config.v1.json";
+#endif
+}
 } // namespace
 
 // This is used as a global by ndi-source.cpp / plugin-main.h; declared extern there.
@@ -143,15 +155,7 @@ bool open_network_monitor_dialog()
 			QString::fromLatin1(receiverTable->saveLayoutState().toBase64()));
 	});
 
-	QString configPath;
-#if defined(Q_OS_LINUX) || defined(Q_OS_MACOS)
-	const QString home = qEnvironmentVariableIsSet("HOME") ? QString::fromLocal8Bit(qgetenv("HOME"))
-							       : QDir::homePath();
-	configPath = home + "/.ndi/ndi-config.v1.json";
-#else
-	configPath = "C:\\ProgramData\\NDI\\ndi-config.v1.json";
-#endif
-	NdiNetworkConfigWidget *configWidget = new NdiNetworkConfigWidget(configPath, tabWidget);
+	NdiNetworkConfigWidget *configWidget = new NdiNetworkConfigWidget(ndi_config_path(), tabWidget);
 	tabWidget->addTab(configWidget, dialog->tr("Config"));
 
 	// Restore the last active tab, then persist it whenever the user switches.
@@ -241,7 +245,7 @@ bool open_network_monitor_dialog()
 	applyMonitorState(monitorCheck->isChecked());
 	QObject::connect(monitorCheck, &QCheckBox::toggled, dialog, [applyMonitorState, monitorCheck](bool checked) {
 		// Show the new state immediately. Stopping the monitor thread blocks until
-		// its current pass finishes (up to a second or more), and the checkbox
+		// it has given up its current pass (a fraction of a second), and the checkbox
 		// can't repaint until this handler returns - so do that part right after
 		// the repaint instead of inline.
 		applyMonitorState(checked);
@@ -250,20 +254,23 @@ bool open_network_monitor_dialog()
 		QTimer::singleShot(0, QCoreApplication::instance(), [checked]() {
 			if (!checked)
 				QGuiApplication::setOverrideCursor(Qt::WaitCursor);
-			network_monitor->setEnabled(checked);
+			set_network_monitor_enabled(checked);
 			if (!checked)
 				QGuiApplication::restoreOverrideCursor();
-			Config::Current()->NetworkMonitorEnabled(checked);
-
-			// Nudge the live views (source/filter properties, Output settings) so
-			// they show "Network Monitor off" / resume updating right away.
-			for (const auto &sender : network_monitor->getAllSenderInfo())
-				sender->notify_change();
-			for (const auto &receiver : network_monitor->getAllReceiverInfo())
-				receiver->notify_change();
-			emit ConfigNotifier::instance() -> configChanged();
 		});
 	});
+	// Follow a switch made elsewhere (over obs-websocket).
+	QObject::connect(ConfigNotifier::instance(), &ConfigNotifier::configChanged, dialog,
+			 [applyMonitorState, monitorCheck]() {
+				 if (!network_monitor)
+					 return;
+				 const bool monitoring = network_monitor->isEnabled();
+				 if (monitorCheck->isChecked() == monitoring)
+					 return;
+				 const QSignalBlocker blocker(monitorCheck); // already switched
+				 monitorCheck->setChecked(monitoring);
+				 applyMonitorState(monitoring);
+			 });
 
 	// Restore the last saved size/position, if any. -1 (the default) means
 	// "never saved" - leave Qt's own computed size/placement alone in that case.
@@ -301,6 +308,11 @@ bool open_network_monitor_dialog()
 	dialog->raise();
 	dialog->activateWindow();
 	return true;
+}
+
+void dump_ndi_config_to_log()
+{
+	NdiNetworkConfigWidget(ndi_config_path()).dumpConfigToLog();
 }
 
 void close_network_monitor_dialog()
