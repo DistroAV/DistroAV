@@ -25,6 +25,7 @@ public:
 	explicit OutputSettings(QWidget *parent = 0);
 	void showEvent(QShowEvent *event);
 	void toggleShowHide();
+	void updateThemeIcons();
 
 private slots:
 	void onFormAccepted();

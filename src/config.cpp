@@ -56,6 +56,7 @@
 // App Settings
 #define PARAM_AUTO_CHECK_FOR_UPDATES "AutoCheckForUpdates"
 #define PARAM_LAST_UPDATE_CHECK "LastUpdateCheck"
+#define PARAM_AUTO_CHECK_VERSION "AutoCheckVersion"
 #define PARAM_MIN_AUTO_UPDATE_CHECK_INTERVAL_SECONDS "MinAutoUpdateCheckIntervalSeconds"
 
 Config *Config::_instance = nullptr;
@@ -244,6 +245,7 @@ Config::Config()
 	  TallyPreviewEnabled(true)
 {
 	ProcessCommandLine();
+	SetDefaultsToAppStore();
 	SetDefaultsToUserStore();
 	GlobalToUserMigration();
 }
@@ -287,6 +289,21 @@ void Config::SetDefaultsToUserStore()
 		config_set_default_string(obs_config, SECTION_NAME, PARAM_NETWORK_MONITOR_ADAPTER_COLUMNS, "");
 		config_set_default_string(obs_config, SECTION_NAME, PARAM_NETWORK_MONITOR_SENDER_COLUMNS, "");
 		config_set_default_string(obs_config, SECTION_NAME, PARAM_NETWORK_MONITOR_RECEIVER_COLUMNS, "");
+	}
+}
+
+void Config::SetDefaultsToAppStore()
+{
+	auto app_config = GetAppConfig();
+	if (app_config) {
+		config_set_default_bool(app_config, SECTION_NAME, PARAM_AUTO_CHECK_FOR_UPDATES, true);
+
+		const char *installed_version = config_get_string(app_config, SECTION_NAME, PARAM_AUTO_CHECK_VERSION);
+		if (!installed_version || std::strcmp(installed_version, PLUGIN_VERSION) != 0) {
+			config_set_bool(app_config, SECTION_NAME, PARAM_AUTO_CHECK_FOR_UPDATES, true);
+			config_set_string(app_config, SECTION_NAME, PARAM_AUTO_CHECK_VERSION, PLUGIN_VERSION);
+			config_save(app_config);
+		}
 	}
 }
 

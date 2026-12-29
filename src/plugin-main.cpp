@@ -529,6 +529,8 @@ bool obs_module_load(void)
 					if (plugin_features_registered) {
 						canvas_output_init();
 					}
+				} else if (event == OBS_FRONTEND_EVENT_THEME_CHANGED) {
+					output_settings->updateThemeIcons();
 				}
 			},
 			nullptr);
