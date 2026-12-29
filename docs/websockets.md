@@ -3,8 +3,7 @@
 What DistroAV offers to an [obs-websocket](https://github.com/obsproject/obs-websocket)
 client (protocol v5, included with OBS):
 
-- [Requests added by DistroAV](#requests-added-by-distroav): the plugin's own
-  vendor requests, all for the Network Monitor.
+- [Network Monitor](#network-monitor): query and set Network Monitor options.
 - [NDI outputs](#ndi-outputs): starting, stopping and renaming the plugin's outputs
   with OBS's standard requests.
 - [NDI sources and filters](#ndi-sources-and-filters): the kinds to use with OBS's
@@ -12,7 +11,7 @@ client (protocol v5, included with OBS):
 
 DistroAV sends no vendor events of its own, and has no websocket requests for PTZ.
 
-## Requests added by DistroAV
+## Network Monitor
 
 These are made with obs-websocket's `CallVendorRequest`, with the vendor name
 `distroav`. They are registered once every OBS module has loaded.
@@ -179,3 +178,6 @@ source to receive, and `ndi_filter_ndiname` is the name a filter sends under.
 - [`websocket_requests.html`](../tests/integration/websocket_requests.html) sends the
   requests on this page by hand. Open it in a browser and connect it to OBS.
 - When you add, change or remove a request, update this file and that page.
+
+Written by: Claude.sonnet-5.6
+Editted and Reviewed by: BitRate27 <bitrate27@gmail.com>
