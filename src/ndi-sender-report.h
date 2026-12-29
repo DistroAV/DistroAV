@@ -26,6 +26,7 @@
 #include <mutex>
 #include <string>
 #include <map>
+#include <memory>
 #include <Processing.NDI.Lib.h>
 // Lightweight stats snapshot used by the UI / reporting.
 struct NDISenderStats {
@@ -87,8 +88,8 @@ public:
 	void set_discoverable(bool d);
 
 	// ChangeNotifier registration keyed by tag.
-	void registerChangeNotifier(ChangeNotifier *notifier, const std::string &key);
-	void unregisterChangeNotifier(ChangeNotifier *notifier, const std::string &key);
+	void registerChangeNotifier(const std::shared_ptr<ChangeNotifier> &notifier, const std::string &key);
+	void unregisterChangeNotifier(const std::shared_ptr<ChangeNotifier> &notifier, const std::string &key);
 
 	// Emit all registered notifiers.
 	void notify_change();
@@ -123,8 +124,8 @@ private:
 	NDIlib_send_instance_t m_sender;
 	mutable std::mutex m_mutex;
 
-	// Map of tag -> ChangeNotifier*
-	std::map<std::string, ChangeNotifier *> changeNotifiers;
+	// Map of tag -> ChangeNotifier
+	std::map<std::string, std::shared_ptr<ChangeNotifier>> changeNotifiers;
 	std::string tag;
 	std::string ndi_name;
 

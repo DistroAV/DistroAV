@@ -71,7 +71,7 @@ typedef struct {
 
 	NDIlib_send_instance_t ndi_sender;
 	SenderInfo *ndi_sender_info;
-	ChangeNotifier *ndi_sender_change_notifier;
+	std::shared_ptr<ChangeNotifier> ndi_sender_change_notifier;
 	pthread_mutex_t ndi_sender_mutex;
 
 	uint32_t frame_width;
@@ -238,8 +238,8 @@ bool ndi_output_start(void *data)
 		if (o->started) {
 			obs_log(LOG_INFO, "NDI Output started successfully. '%s'", name);
 			obs_log(LOG_DEBUG, "'%s' ndi_output_start: ndi output started", name);
-			o->ndi_sender_change_notifier = new ChangeNotifier([o]() {
-				obs_log(LOG_DEBUG, "NDI Output status changed - '%s'", o->ndi_name);
+			o->ndi_sender_change_notifier = ChangeNotifier::createShared([ndi_name = std::string(name)]() {
+				obs_log(LOG_DEBUG, "NDI Output status changed - '%s'", ndi_name.c_str());
 				// Notify any Qt UI/listeners that the configuration has changed so they can refresh.
 				ConfigNotifier::instance();
 				emit ConfigNotifier::instance() -> configChanged();
@@ -337,10 +337,7 @@ void ndi_output_stop(void *data, uint64_t)
 			pthread_mutex_lock(&o->ndi_sender_mutex);
 			o->ndi_sender_info = nullptr;
 			network_monitor->unregisterSender(o->ndi_sender);
-			if (o->ndi_sender_change_notifier) {
-				delete o->ndi_sender_change_notifier;
-				o->ndi_sender_change_notifier = nullptr;
-			}
+			o->ndi_sender_change_notifier.reset();
 
 			ndiLib->send_destroy(o->ndi_sender);
 			obs_log(LOG_DEBUG, "ndi_output_stop: -ndiLib->send_destroy(o->ndi_sender)");

@@ -17,6 +17,7 @@
 ******************************************************************************/
 
 #include "change-notifier.h"
+#include <QCoreApplication>
 #include <utility>
 
 ChangeNotifier::ChangeNotifier(std::function<void()> onChange, QObject *parent) : QObject(parent)
@@ -36,6 +37,16 @@ ChangeNotifier::~ChangeNotifier()
 	if (change_notify_connection) {
 		QObject::disconnect(change_notify_connection);
 	}
+}
+
+std::shared_ptr<ChangeNotifier> ChangeNotifier::createShared(std::function<void()> onChange)
+{
+	auto notifier = new ChangeNotifier(std::move(onChange));
+	// OBS creates sources, filters and outputs on threads with no event loop too,
+	// where a queued change would never be delivered.
+	notifier->moveToThread(QCoreApplication::instance()->thread());
+	// Deleted by the UI thread, as it may be delivering a change to it right now.
+	return std::shared_ptr<ChangeNotifier>(notifier, [](ChangeNotifier *n) { n->deleteLater(); });
 }
 
 void ChangeNotifier::emitChanged()
