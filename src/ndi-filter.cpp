@@ -405,13 +405,6 @@ void ndi_sender_create(ndi_filter_t *filter, obs_data_t *settings)
 	replace_invalid_filename_chars(&ndi_name);
 	obs_data_set_string(settings, FLT_PROP_NAME, ndi_name.toUtf8().constData());
 
-	// Create a new ChangeNotifier for this filter and connect it to the filter's update_properties atomic flag.
-	filter->change_notifier =
-		ChangeNotifier::createShared([ndi_name, update_properties = filter->update_properties]() {
-			obs_log(LOG_DEBUG, "NDI Filter Output status changed '%s'", ndi_name.toUtf8().constData());
-			update_properties->store(true);
-		});
-
 	// Check the original template for tokens before any replacements are made,
 	// so injected source/filter names cannot trigger unintended token expansion.
 	const bool has_source_token = ndi_name.contains("${source}");
@@ -470,6 +463,13 @@ void ndi_sender_create(ndi_filter_t *filter, obs_data_t *settings)
 	if (filter->ndi_sender) {
 		filter->sender_info = network_monitor->registerSender(filter->ndi_sender);
 		filter->sender_info->set_ndi_name(send_desc.p_ndi_name);
+		// Create a new ChangeNotifier for this sender and connect it to the filter's update_properties flag.
+		// Not before ndi_sender_destroy() above, which lets go of the previous sender's.
+		filter->change_notifier =
+			ChangeNotifier::createShared([ndi_name_utf8, update_properties = filter->update_properties]() {
+				obs_log(LOG_DEBUG, "NDI Filter Output status changed '%s'", ndi_name_utf8.constData());
+				update_properties->store(true);
+			});
 		filter->sender_info->registerChangeNotifier(filter->change_notifier, "ndi-filter");
 		obs_log(LOG_INFO, "Dedicated NDI Output sender created: '%s'", send_desc.p_ndi_name);
 		obs_log(LOG_DEBUG, "'%s' ndi_sender_create: ndi output started", send_desc.p_ndi_name);
