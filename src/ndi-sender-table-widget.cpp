@@ -29,10 +29,11 @@
 #include <cmath>
 
 namespace {
-// Display a 0.0-1.0 fraction as a whole-number percentage string, e.g. 0.0432 -> "4".
+// Display a 0.0-1.0 fraction as a percentage with 2 decimals, e.g. 0.0432 -> "4.32".
+// Rounding to an integer first keeps tiny negative values from showing as "-0.00".
 QString percentFromFraction(double fraction)
 {
-	return QString::number(std::lround(fraction * 100.0));
+	return QString::number(std::llround(fraction * 10000.0) / 100.0, 'f', 2);
 }
 } // namespace
 

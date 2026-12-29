@@ -49,6 +49,13 @@ std::string formatFixed2(double value)
 	return out.str();
 }
 
+// Format a 0.0-1.0 fraction as a percentage with 2 decimals, e.g. 0.0432 -> "4.32".
+// Rounding to an integer first keeps tiny negative values from showing as "-0.00".
+std::string formatPercent(double fraction)
+{
+	return formatFixed2(std::llround(fraction * 10000.0) / 100.0);
+}
+
 std::string formatRounded(double value)
 {
 	return std::to_string(std::lround(value));
@@ -90,14 +97,14 @@ std::array<std::size_t, N> computeReceiverWidths(const std::array<ReceiverColumn
 			snapshot.format_description,
 			formatFixed2(snapshot.osFPS),
 			formatFixed2(snapshot.tsFPS),
-			formatFixed2(snapshot.deficit_fps),
+			formatPercent(snapshot.deficit_fps),
 			formatFixed2(snapshot.jitter_ratio),
-			formatFixed2(snapshot.budget_used_per_frame_capture),
-			formatFixed2(snapshot.max_capture_pct),
-			formatFixed2(snapshot.budget_used_per_frame_processing),
-			formatFixed2(snapshot.max_process_pct),
+			formatPercent(snapshot.budget_used_per_frame_capture),
+			formatPercent(snapshot.max_capture_pct),
+			formatPercent(snapshot.budget_used_per_frame_processing),
+			formatPercent(snapshot.max_process_pct),
 			formatRounded(snapshot.osSPS),
-			formatFixed2(snapshot.deficit_sps),
+			formatPercent(snapshot.deficit_sps),
 			format_av_drift_ms_per_hour(snapshot),
 		}};
 		for (std::size_t i = 0; i < N; ++i)
@@ -125,13 +132,13 @@ std::array<std::size_t, N> computeSenderWidths(const std::array<SenderColumnDef,
 			snapshot.discoverable ? "Yes" : "No",
 			formatFixed2(snapshot.osFPS),
 			formatFixed2(snapshot.tsFPS),
-			formatFixed2(snapshot.deficit_fps),
-			formatFixed2(snapshot.deficit_sps),
+			formatPercent(snapshot.deficit_fps),
+			formatPercent(snapshot.deficit_sps),
 			formatFixed2(snapshot.jitter_ratio),
-			formatFixed2(snapshot.budget_used_per_frame_blocking),
-			formatFixed2(snapshot.max_send_block_pct),
-			formatFixed2(snapshot.budget_used_per_frame_processing),
-			formatFixed2(snapshot.max_process_pct),
+			formatPercent(snapshot.budget_used_per_frame_blocking),
+			formatPercent(snapshot.max_send_block_pct),
+			formatPercent(snapshot.budget_used_per_frame_processing),
+			formatPercent(snapshot.max_process_pct),
 			std::to_string(snapshot.receiver_changes),
 			std::to_string(snapshot.discoverable_changes),
 		}};
@@ -358,9 +365,9 @@ std::string getFormattedReceiverReport(const NetworkMonitor::ReceiverInfoMap &m_
 		{"FPS Deficit %", "%"},
 		{"Jitter Ratio", "ratio"},
 		{"Capture %", "%"},
-		{"Max Capture %", "ratio"},
+		{"Max Capture %", "%"},
 		{"Process %", "%"},
-		{"Max Process %", "ratio"},
+		{"Max Process %", "%"},
 		{"SPS", "sps"},
 		{"SPS Deficit %", "%"},
 		{"Drift ms/hr", "ms/hr"},
@@ -400,14 +407,14 @@ std::string getFormattedReceiverReport(const NetworkMonitor::ReceiverInfoMap &m_
 			snapshot.format_description,
 			formatFixed2(snapshot.osFPS),
 			formatFixed2(snapshot.tsFPS),
-			formatFixed2(snapshot.deficit_fps),
+			formatPercent(snapshot.deficit_fps),
 			formatFixed2(snapshot.jitter_ratio),
-			formatFixed2(snapshot.budget_used_per_frame_capture),
-			formatFixed2(snapshot.max_capture_pct),
-			formatFixed2(snapshot.budget_used_per_frame_processing),
-			formatFixed2(snapshot.max_process_pct),
+			formatPercent(snapshot.budget_used_per_frame_capture),
+			formatPercent(snapshot.max_capture_pct),
+			formatPercent(snapshot.budget_used_per_frame_processing),
+			formatPercent(snapshot.max_process_pct),
 			formatRounded(snapshot.osSPS),
-			formatFixed2(snapshot.deficit_sps),
+			formatPercent(snapshot.deficit_sps),
 			format_av_drift_ms_per_hour(snapshot),
 		}};
 		appendReceiverRow(out, values, widths);
@@ -429,9 +436,9 @@ std::string getFormattedSenderReport(const NetworkMonitor::SenderInfoMap &m_send
 		{"SPS Deficit %", "%"},
 		{"Jitter Ratio", "ratio"},
 		{"Send Block %", "%"},
-		{"Max Send Block %", "ratio"},
+		{"Max Send Block %", "%"},
 		{"Processing %", "%"},
-		{"Max Processing %", "ratio"},
+		{"Max Processing %", "%"},
 		{"Recvr Changes", ""},
 		{"Disc Changes", ""},
 	}};
@@ -469,13 +476,13 @@ std::string getFormattedSenderReport(const NetworkMonitor::SenderInfoMap &m_send
 			snapshot.discoverable ? "Yes" : "No",
 			formatFixed2(snapshot.osFPS),
 			formatFixed2(snapshot.tsFPS),
-			formatFixed2(snapshot.deficit_fps),
-			formatFixed2(snapshot.deficit_sps),
+			formatPercent(snapshot.deficit_fps),
+			formatPercent(snapshot.deficit_sps),
 			formatFixed2(snapshot.jitter_ratio),
-			formatFixed2(snapshot.budget_used_per_frame_blocking),
-			formatFixed2(snapshot.max_send_block_pct),
-			formatFixed2(snapshot.budget_used_per_frame_processing),
-			formatFixed2(snapshot.max_process_pct),
+			formatPercent(snapshot.budget_used_per_frame_blocking),
+			formatPercent(snapshot.max_send_block_pct),
+			formatPercent(snapshot.budget_used_per_frame_processing),
+			formatPercent(snapshot.max_process_pct),
 			std::to_string(snapshot.receiver_changes),
 			std::to_string(snapshot.discoverable_changes),
 		}};
@@ -502,17 +509,19 @@ void dumpSenderReportToLog(const NetworkMonitor::SenderInfoMap &m_senders)
 			snapshot.discoverable ? "Yes" : "No");
 		obs_log(LOG_INFO, "%s '%s' FPS: %.2f fps", reportHeader, ndi_name.c_str(), snapshot.osFPS);
 		obs_log(LOG_INFO, "%s '%s' TS FPS: %.2f fps", reportHeader, ndi_name.c_str(), snapshot.tsFPS);
-		obs_log(LOG_INFO, "%s '%s' FPS Deficit %%: %.2f", reportHeader, ndi_name.c_str(), snapshot.deficit_fps);
-		obs_log(LOG_INFO, "%s '%s' SPS Deficit %%: %.2f", reportHeader, ndi_name.c_str(), snapshot.deficit_sps);
+		obs_log(LOG_INFO, "%s '%s' FPS Deficit %%: %s", reportHeader, ndi_name.c_str(),
+			formatPercent(snapshot.deficit_fps).c_str());
+		obs_log(LOG_INFO, "%s '%s' SPS Deficit %%: %s", reportHeader, ndi_name.c_str(),
+			formatPercent(snapshot.deficit_sps).c_str());
 		obs_log(LOG_INFO, "%s '%s' Jitter Ratio: %.2f", reportHeader, ndi_name.c_str(), snapshot.jitter_ratio);
-		obs_log(LOG_INFO, "%s '%s' Send Block %%: %.2f", reportHeader, ndi_name.c_str(),
-			snapshot.budget_used_per_frame_blocking);
-		obs_log(LOG_INFO, "%s '%s' Max Send Block %%: %.2f", reportHeader, ndi_name.c_str(),
-			snapshot.max_send_block_pct);
-		obs_log(LOG_INFO, "%s '%s' Processing %%: %.2f", reportHeader, ndi_name.c_str(),
-			snapshot.budget_used_per_frame_processing);
-		obs_log(LOG_INFO, "%s '%s' Max Processing %%: %.2f", reportHeader, ndi_name.c_str(),
-			snapshot.max_process_pct);
+		obs_log(LOG_INFO, "%s '%s' Send Block %%: %s", reportHeader, ndi_name.c_str(),
+			formatPercent(snapshot.budget_used_per_frame_blocking).c_str());
+		obs_log(LOG_INFO, "%s '%s' Max Send Block %%: %s", reportHeader, ndi_name.c_str(),
+			formatPercent(snapshot.max_send_block_pct).c_str());
+		obs_log(LOG_INFO, "%s '%s' Processing %%: %s", reportHeader, ndi_name.c_str(),
+			formatPercent(snapshot.budget_used_per_frame_processing).c_str());
+		obs_log(LOG_INFO, "%s '%s' Max Processing %%: %s", reportHeader, ndi_name.c_str(),
+			formatPercent(snapshot.max_process_pct).c_str());
 		obs_log(LOG_INFO, "%s '%s' Recvr Changes: %zu", reportHeader, ndi_name.c_str(),
 			snapshot.receiver_changes);
 		obs_log(LOG_INFO, "%s '%s' Disc Changes: %zu", reportHeader, ndi_name.c_str(),
@@ -525,7 +534,7 @@ void dumpAdapterReportToLog(const NdiNetworkReport &m_network_report)
 	const char reportHeader[] = "NDI Adapter Report";
 	obs_log(LOG_INFO, "%s ----------------------------------------", reportHeader);
 	obs_log(LOG_INFO, "%s mDNS bind OK: %s", reportHeader, m_network_report.mdnsSocketBindOk ? "Yes" : "No");
-	obs_log(LOG_INFO, "%s mDNS port not in use: %s", reportHeader, m_network_report.mdnsPortInUse ? "Yes" : "No");
+	obs_log(LOG_INFO, "%s mDNS port not in use: %s", reportHeader, !m_network_report.mdnsPortInUse ? "Yes" : "No");
 
 	for (const auto &adapter : m_network_report.adapters) {
 		std::string adapterName = adapter.friendlyName.empty() ? adapter.description : adapter.friendlyName;
@@ -584,18 +593,20 @@ void dumpReceiverReportToLog(const NetworkMonitor::ReceiverInfoMap &m_receivers)
 			snapshot.format_description.c_str());
 		obs_log(LOG_INFO, "%s '%s' FPS: %.2f fps", reportHeader, ndi_name.c_str(), snapshot.osFPS);
 		obs_log(LOG_INFO, "%s '%s' TS FPS: %.2f fps", reportHeader, ndi_name.c_str(), snapshot.tsFPS);
-		obs_log(LOG_INFO, "%s '%s' FPS Deficit %%: %.2f", reportHeader, ndi_name.c_str(), snapshot.deficit_fps);
+		obs_log(LOG_INFO, "%s '%s' FPS Deficit %%: %s", reportHeader, ndi_name.c_str(),
+			formatPercent(snapshot.deficit_fps).c_str());
 		obs_log(LOG_INFO, "%s '%s' Jitter Ratio: %.2f", reportHeader, ndi_name.c_str(), snapshot.jitter_ratio);
-		obs_log(LOG_INFO, "%s '%s' Capture %%: %.2f", reportHeader, ndi_name.c_str(),
-			snapshot.budget_used_per_frame_capture);
-		obs_log(LOG_INFO, "%s '%s' Max Capture %%: %.2f", reportHeader, ndi_name.c_str(),
-			snapshot.max_capture_pct);
-		obs_log(LOG_INFO, "%s '%s' Process %%: %.2f", reportHeader, ndi_name.c_str(),
-			snapshot.budget_used_per_frame_processing);
-		obs_log(LOG_INFO, "%s '%s' Max Process %%: %.2f", reportHeader, ndi_name.c_str(),
-			snapshot.max_process_pct);
+		obs_log(LOG_INFO, "%s '%s' Capture %%: %s", reportHeader, ndi_name.c_str(),
+			formatPercent(snapshot.budget_used_per_frame_capture).c_str());
+		obs_log(LOG_INFO, "%s '%s' Max Capture %%: %s", reportHeader, ndi_name.c_str(),
+			formatPercent(snapshot.max_capture_pct).c_str());
+		obs_log(LOG_INFO, "%s '%s' Process %%: %s", reportHeader, ndi_name.c_str(),
+			formatPercent(snapshot.budget_used_per_frame_processing).c_str());
+		obs_log(LOG_INFO, "%s '%s' Max Process %%: %s", reportHeader, ndi_name.c_str(),
+			formatPercent(snapshot.max_process_pct).c_str());
 		obs_log(LOG_INFO, "%s '%s' SPS: %ld", reportHeader, ndi_name.c_str(), std::lround(snapshot.osSPS));
-		obs_log(LOG_INFO, "%s '%s' SPS Deficit %%: %.2f", reportHeader, ndi_name.c_str(), snapshot.deficit_sps);
+		obs_log(LOG_INFO, "%s '%s' SPS Deficit %%: %s", reportHeader, ndi_name.c_str(),
+			formatPercent(snapshot.deficit_sps).c_str());
 		obs_log(LOG_INFO, "%s '%s' Drift ms/hr: %s", reportHeader, ndi_name.c_str(),
 			format_av_drift_ms_per_hour(snapshot).c_str());
 	}
