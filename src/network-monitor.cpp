@@ -604,11 +604,13 @@ void dumpReceiverReportToLog(const std::vector<std::pair<std::string, NDIReceive
 
 std::string NetworkMonitor::getFormattedReceiverReport() const
 {
+	std::lock_guard<std::mutex> lock(m_mutex);
 	return ::getFormattedReceiverReport(m_receivers);
 }
 
 std::string NetworkMonitor::getFormattedSenderReport() const
 {
+	std::lock_guard<std::mutex> lock(m_mutex);
 	return ::getFormattedSenderReport(m_senders);
 }
 ReceiverInfo *NetworkMonitor::registerReceiver(obs_source_t *ndi_source)

@@ -98,7 +98,7 @@ public:
 		return m_network_report.adapters;
 	}
 
-	std::string getFormattedAdapterReport() const { return FormatNdiNetworkReport(m_network_report); }
+	std::string getFormattedAdapterReport() const { return FormatNdiNetworkReport(getNetworkReport()); }
 
 	void setNetworkChangeNotifier(ChangeNotifier *notifier)
 	{
@@ -144,11 +144,15 @@ public:
 	// Returns a string representation of the receiver's status. This is updated periodically by the monitor thread.
 	std::string getReceiverStatus(ReceiverInfo *sender) const;
 
-	std::string getFormattedNetworkReport() const { return FormatNdiNetworkReport(m_network_report); }
+	std::string getFormattedNetworkReport() const { return FormatNdiNetworkReport(getNetworkReport()); }
 	std::string getFormattedReceiverReport() const;
 	std::string getFormattedSenderReport() const;
 
-	NdiNetworkReport getNetworkReport() const { return m_network_report; }
+	NdiNetworkReport getNetworkReport() const
+	{
+		std::lock_guard<std::mutex> lock(m_mutex);
+		return m_network_report;
+	}
 
 	// Interval between checks performed by the monitor thread.
 	void setCheckInterval(std::chrono::milliseconds interval);
