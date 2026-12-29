@@ -56,6 +56,14 @@ std::string formatPercent(double fraction)
 	return formatFixed2(std::llround(fraction * 10000.0) / 100.0);
 }
 
+// "N/A" when the value was never determined, so that it cannot be taken for a "No".
+const char *yesNoOrNA(bool applicable, bool value)
+{
+	if (!applicable)
+		return "N/A";
+	return value ? "Yes" : "No";
+}
+
 std::string formatRounded(double value)
 {
 	return std::to_string(std::lround(value));
@@ -535,6 +543,8 @@ void dumpAdapterReportToLog(const NdiNetworkReport &m_network_report)
 	obs_log(LOG_INFO, "%s ----------------------------------------", reportHeader);
 	obs_log(LOG_INFO, "%s mDNS bind OK: %s", reportHeader, m_network_report.mdnsSocketBindOk ? "Yes" : "No");
 	obs_log(LOG_INFO, "%s mDNS port not in use: %s", reportHeader, !m_network_report.mdnsPortInUse ? "Yes" : "No");
+	obs_log(LOG_INFO, "%s Avahi Running: %s", reportHeader,
+		AvahiStatusToString(m_network_report.avahiStatus).c_str());
 
 	for (const auto &adapter : m_network_report.adapters) {
 		std::string adapterName = adapter.friendlyName.empty() ? adapter.description : adapter.friendlyName;
@@ -549,10 +559,19 @@ void dumpAdapterReportToLog(const NdiNetworkReport &m_network_report)
 		obs_log(LOG_INFO, "%s '%s' Up: %s", reportHeader, adapterName.c_str(), adapter.isUp ? "Yes" : "No");
 		obs_log(LOG_INFO, "%s '%s' Multi: %s", reportHeader, adapterName.c_str(),
 			adapter.supportsMulticast ? "Yes" : "No");
+		// TestMdns() only tries to join on these adapters, and the round trip is only
+		// tried once joined.
+		const bool joinTested = adapter.isUp && adapter.supportsMulticast && !adapter.looksVirtual;
+		obs_log(LOG_INFO, "%s '%s' Multicast Join: %s", reportHeader, adapterName.c_str(),
+			yesNoOrNA(joinTested, adapter.multicastJoinOk));
+		obs_log(LOG_INFO, "%s '%s' Multicast Round Trip: %s", reportHeader, adapterName.c_str(),
+			yesNoOrNA(adapter.multicastJoinOk, adapter.multicastRoundTripOk));
 		obs_log(LOG_INFO, "%s '%s' Virt: %s", reportHeader, adapterName.c_str(),
 			adapter.looksVirtual ? "Yes" : "No");
+		obs_log(LOG_INFO, "%s '%s' Network Category: %s", reportHeader, adapterName.c_str(),
+			NetworkCategoryToString(adapter.networkCategory).c_str());
 		obs_log(LOG_INFO, "%s '%s' Firewall Enabled: %s", reportHeader, adapterName.c_str(),
-			adapter.firewallEnabled ? "Yes" : "No");
+			yesNoOrNA(adapter.networkCategory != NdiNetworkCategory::Unknown, adapter.firewallEnabled));
 		obs_log(LOG_INFO, "%s '%s' mDNS Port Open: %s", reportHeader, adapterName.c_str(),
 			FirewallPortAccessToString(adapter.mdnsPortOpen).c_str());
 		obs_log(LOG_INFO, "%s '%s' NDI Ports Open: %s", reportHeader, adapterName.c_str(),
@@ -708,8 +727,7 @@ void NetworkMonitor::monitorLoop()
 
 		updateNDISourceList();
 
-		updateNetworkReport(); // modifies m_network_report.adapters
-		UpdateNicbps(m_network_report.adapters);
+		updateNetworkReport(); // replaces m_network_report
 
 		notifyNetworkChange(); // Notify the UI that the network report has changed, so it can update the table view.
 
@@ -833,44 +851,26 @@ void NetworkMonitor::onReceiverChanged(StatusMap before, StatusMap now)
 void NetworkMonitor::updateNetworkReport()
 {
 	NdiNetworkReport new_report = DiagnoseNdiNetwork();
+
+	// Everything is taken from the new report, except what the bandwidth is worked out
+	// from: the counters of the last pass. They belong to the adapter, so it does not
+	// matter which of its addresses they are found under. No lock is needed to read the
+	// old report, as only this thread changes it.
 	for (auto &adapter : new_report.adapters) {
-		// Find the corresponding adapter in the existing report
 		auto it = std::find_if(m_network_report.adapters.begin(), m_network_report.adapters.end(),
 				       [&adapter](const NdiAdapterInfo &existing_adapter) {
 					       return existing_adapter.luid.Value == adapter.luid.Value;
 				       });
 		if (it != m_network_report.adapters.end()) {
-			// Update the existing adapter's information with the new data
-			it->inBps = adapter.inBps;
-			it->outBps = adapter.outBps;
-			it->isUp = adapter.isUp;
-			it->supportsMulticast = adapter.supportsMulticast;
-			it->looksVirtual = adapter.looksVirtual;
-			it->ifType = adapter.ifType;
-			it->ndiCandidate = adapter.ndiCandidate;
-			it->networkCategory = adapter.networkCategory;
-			it->multicastJoinOk = adapter.multicastJoinOk;
-			it->multicastRoundTripOk = adapter.multicastRoundTripOk;
-			it->firewallEnabled = adapter.firewallEnabled;
-			it->mdnsPortOpen = adapter.mdnsPortOpen;
-			it->ndiPortsOpen = adapter.ndiPortsOpen;
-			it->filePrinterSharing = adapter.filePrinterSharing;
-		} else {
-			// If the adapter is new, add it to the existing report
-			m_network_report.adapters.push_back(adapter);
+			adapter.lastSample = it->lastSample;
+			adapter.receiveSpeed = it->receiveSpeed;
+			adapter.transmitSpeed = it->transmitSpeed;
 		}
 	}
-	// remove any adapters that are no longer present in the new report
-	m_network_report.adapters.erase(
-		std::remove_if(m_network_report.adapters.begin(), m_network_report.adapters.end(),
-			       [&new_report](const NdiAdapterInfo &existing_adapter) {
-				       return std::none_of(new_report.adapters.begin(), new_report.adapters.end(),
-							   [&existing_adapter](const NdiAdapterInfo &adapter) {
-								   return existing_adapter.luid.Value ==
-									  adapter.luid.Value;
-							   });
-			       }),
-		m_network_report.adapters.end());
+	UpdateNicbps(new_report.adapters);
+
+	std::lock_guard<std::mutex> lock(m_report_mutex);
+	std::swap(m_network_report, new_report);
 }
 
 void NetworkMonitor::updateNDISourceList(bool wait)
@@ -1003,7 +1003,12 @@ std::string NetworkMonitor::getFormatDescription(int xres, int yres, int frame_r
 
 void NetworkMonitor::dumpNetworkReportToLog() const
 {
+	// For programs that read the dump back from the log. Increase it when a line is
+	// renamed or removed, or its value changes meaning; not when one is added.
+	constexpr int kReportFormat = 1;
+	obs_log(LOG_INFO, "NDI Network Monitor Report format: %d", kReportFormat);
+
 	dumpSenderReportToLog(m_senders);
 	dumpReceiverReportToLog(m_receivers);
-	dumpAdapterReportToLog(m_network_report);
+	dumpAdapterReportToLog(getNetworkReport());
 }
