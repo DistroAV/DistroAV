@@ -551,6 +551,9 @@ void obs_module_post_load(void)
 	// Check for new updates after the plugin has loaded.
 	updateCheckStart();
 
+	// obs-websocket has loaded by now, whichever of the two was first.
+	network_monitor_register_websocket_requests();
+
 	obs_log(LOG_DEBUG, "-obs_module_post_load()");
 }
 
@@ -558,6 +561,7 @@ void obs_module_unload(void)
 {
 	obs_log(LOG_DEBUG, "+obs_module_unload()");
 
+	network_monitor_stop_websocket_requests();
 	if (network_monitor) {
 		// Use delete so NetworkMonitor destructor runs and stops the background thread.
 		delete network_monitor;

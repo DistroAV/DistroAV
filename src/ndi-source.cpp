@@ -108,9 +108,10 @@ typedef struct ndi_source_t {
 	obs_source_t *obs_source;
 	ndi_source_config_t config;
 	ReceiverInfo *ndi_receiver_info;
-	ChangeNotifier *change_notifier;
+	std::shared_ptr<ChangeNotifier> change_notifier;
 	// This is used to determine whether to update the NDI source list in the property dialog, or when the receiver status changes.
-	std::atomic<bool> update_properties{true};
+	// Shared with change_notifier, which can outlive the source.
+	std::shared_ptr<std::atomic<bool>> update_properties;
 
 	// A count of how many property dialogs are currently open. This can be more than one when opening the dialog.
 	// But once the dialog is being interacted with, the count shoule be 1. The count is decremented when the dialog is closed.
@@ -558,7 +559,7 @@ void *ndi_source_thread(void *data)
 		// If the property dialog is open, update the list of NDI sources if changed
 		// if (s->config.properties_dialog_open && s->config.properties_dialog_open->load()) {
 		if (s->properties_dialog_open && s->properties_dialog_open->load() > 0) {
-			if (s->update_properties.exchange(false)) {
+			if (s->update_properties->exchange(false)) {
 				auto properties = ndi_source_getproperties(s);
 				auto source_list_property = obs_properties_get(properties, PROP_SOURCE);
 				obs_property_list_clear(source_list_property);
@@ -1385,8 +1386,9 @@ void *ndi_source_create(obs_data_t *settings, obs_source_t *obs_source)
 	s->ndi_receiver_info = network_monitor->registerReceiver(obs_source);
 
 	s->properties_dialog_open = std::make_shared<std::atomic<unsigned int>>(0u);
-	s->update_properties = true;
-	s->change_notifier = new ChangeNotifier([s]() { s->update_properties.store(true); });
+	s->update_properties = std::make_shared<std::atomic<bool>>(true);
+	s->change_notifier = ChangeNotifier::createShared(
+		[update_properties = s->update_properties]() { update_properties->store(true); });
 	s->ndi_receiver_info->registerChangeNotifier(s->change_notifier, "ndi-source");
 	ndi_source_update(s, settings);
 
@@ -1410,9 +1412,9 @@ void ndi_source_destroy(void *data)
 	if (s->change_notifier) {
 		if (s->ndi_receiver_info)
 			s->ndi_receiver_info->unregisterChangeNotifier(s->change_notifier, "ndi-source");
-		delete s->change_notifier;
-		s->change_notifier = nullptr;
+		s->change_notifier.reset();
 	}
+	s->update_properties.reset();
 
 	network_monitor->unregisterReceiver(s->obs_source);
 	if (s->config.ndi_receiver_name) {

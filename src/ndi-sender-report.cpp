@@ -52,7 +52,7 @@ void SenderInfo::set_discoverable(bool d)
 	snapshot.discoverable = d;
 }
 
-void SenderInfo::registerChangeNotifier(ChangeNotifier *notifier, const std::string &key)
+void SenderInfo::registerChangeNotifier(const std::shared_ptr<ChangeNotifier> &notifier, const std::string &key)
 {
 	std::lock_guard<std::mutex> lock(m_mutex);
 	if (!notifier || key.empty())
@@ -60,7 +60,7 @@ void SenderInfo::registerChangeNotifier(ChangeNotifier *notifier, const std::str
 	changeNotifiers[key] = notifier;
 }
 
-void SenderInfo::unregisterChangeNotifier(ChangeNotifier *notifier, const std::string &key)
+void SenderInfo::unregisterChangeNotifier(const std::shared_ptr<ChangeNotifier> &notifier, const std::string &key)
 {
 	std::lock_guard<std::mutex> lock(m_mutex);
 	auto it = changeNotifiers.find(key);
@@ -73,14 +73,15 @@ void SenderInfo::unregisterChangeNotifier(ChangeNotifier *notifier, const std::s
 
 void SenderInfo::notify_change()
 {
-	std::vector<ChangeNotifier *> notifiers;
+	// Shared, as an owner can let go of its notifier before it is emitted here.
+	std::vector<std::shared_ptr<ChangeNotifier>> notifiers;
 	{
 		std::lock_guard<std::mutex> lock(m_mutex);
 		notifiers.reserve(changeNotifiers.size());
 		for (auto &p : changeNotifiers)
 			notifiers.push_back(p.second);
 	}
-	for (auto *n : notifiers) {
+	for (const auto &n : notifiers) {
 		if (n)
 			n->emitChanged();
 	}
@@ -296,7 +297,10 @@ void SenderInfo::calculate_stats()
 		}
 
 		if (network_monitor) {
-			std::vector<std::string> ndi_source_list = network_monitor->getNDISourceList();
+			// The cached list, as NetworkMonitor calls this with its lock held:
+			// getNDISourceList() refreshes it once monitoring is switched off, and
+			// that waits for the finder.
+			std::vector<std::string> ndi_source_list = network_monitor->getCachedNDISourceList();
 			const NDIlib_source_t *source = ndiLib->send_get_source_name(m_sender);
 			std::string sourceName = source ? source->p_ndi_name : "";
 			bool discoverable = std::find(ndi_source_list.begin(), ndi_source_list.end(), sourceName) !=

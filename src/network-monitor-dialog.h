@@ -25,3 +25,7 @@
 // tables from the NetworkMonitor singleton.
 bool open_network_monitor_dialog();
 void close_network_monitor_dialog();
+
+// Writes the NDI configuration, read afresh from its file, to the OBS log.
+// Whether or not the dialog is open; UI thread only.
+void dump_ndi_config_to_log();

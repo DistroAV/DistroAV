@@ -22,6 +22,7 @@
 #include <QMetaObject>
 #include <QThread>
 #include <functional>
+#include <memory>
 
 // ChangeNotifier: lightweight QObject you can instantiate per-sender.
 // Usage model (example):
@@ -42,6 +43,9 @@
 // // cleanup when sender is destroyed:
 // delete senderData->notifier;
 // senderData->notifier = nullptr;
+//
+// Use createShared() instead for a notifier that other threads may emit while its
+// owner goes away, as those registered with SenderInfo and ReceiverInfo.
 class ChangeNotifier : public QObject {
 	Q_OBJECT
 
@@ -51,6 +55,12 @@ public:
 	// Parent is optional to keep usual QObject ownership semantics.
 	explicit ChangeNotifier(std::function<void()> onChange, QObject *parent = nullptr);
 	~ChangeNotifier() override;
+
+	// Creates a notifier that lives until its last user lets go of it, on any
+	// thread. onChange is called on the UI thread, whichever thread this is called
+	// on, and can still be called just after the owner has gone: it must not capture
+	// the owner, only values or shared state.
+	static std::shared_ptr<ChangeNotifier> createShared(std::function<void()> onChange);
 
 	// Emits the changed() signal. Safe to call from any thread; emission will be
 	// queued to the notifier's thread when necessary.
