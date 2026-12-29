@@ -98,7 +98,7 @@ public:
 		return m_network_report.adapters;
 	}
 
-	std::string getFormattedAdapterReport() const { return FormatNdiNetworkReport(m_network_report); }
+	std::string getFormattedAdapterReport() const { return FormatNdiNetworkReport(getNetworkReport()); }
 
 	void setNetworkChangeNotifier(ChangeNotifier *notifier)
 	{
@@ -144,11 +144,15 @@ public:
 	// Returns a string representation of the receiver's status. This is updated periodically by the monitor thread.
 	std::string getReceiverStatus(ReceiverInfo *sender) const;
 
-	std::string getFormattedNetworkReport() const { return FormatNdiNetworkReport(m_network_report); }
+	std::string getFormattedNetworkReport() const { return FormatNdiNetworkReport(getNetworkReport()); }
 	std::string getFormattedReceiverReport() const;
 	std::string getFormattedSenderReport() const;
 
-	NdiNetworkReport getNetworkReport() const { return m_network_report; }
+	NdiNetworkReport getNetworkReport() const
+	{
+		std::lock_guard<std::mutex> lock(m_mutex);
+		return m_network_report;
+	}
 
 	// Interval between checks performed by the monitor thread.
 	void setCheckInterval(std::chrono::milliseconds interval);
@@ -164,6 +168,10 @@ public:
 	// maintained by the monitor thread; while off it is refreshed on demand
 	// (without waiting) so source pickers keep working.
 	std::vector<std::string> getNDISourceList();
+
+	// The list as last discovered, without refreshing it. Unlike getNDISourceList()
+	// this never waits for the finder, so it can be used with m_mutex held.
+	std::vector<std::string> getCachedNDISourceList() const;
 	std::string get_fourcc_string(NDIlib_FourCC_video_type_e fourcc);
 	std::string framerate_to_string(int frame_rate_N, int frame_rate_D);
 	std::string getFormatDescription(int xres, int yres, int frame_rate_D, int frame_rate_N,
@@ -180,6 +188,10 @@ private:
 	// listeners on change; the no-wait form is for on-demand refreshes while the
 	// monitor thread is not running.
 	void updateNDISourceList(bool wait = true);
+	// Waits up to 1s for the sources to change. False if monitoring is being
+	// switched off, which ends the wait early.
+	bool waitForNDISources();
+	std::vector<std::string> findNDISources();
 	void updateNetworkReport();
 	std::string FormattedReceiverReport(const ReceiverInfoMap &m_receivers) const;
 	mutable std::mutex m_list_mutex;
@@ -194,14 +206,31 @@ private:
 	SenderInfoMap m_senders;     // map of sender to status info
 	ReceiverInfoMap m_receivers; // map of receiver to status info
 	NDIlib_find_instance_t m_ndi_find;
+	// For every use of m_ndi_find. Not m_mutex, which the UI, source creation and
+	// the graphics thread take: they are not to wait for discovery. Never held
+	// together with it.
+	std::mutex m_find_mutex;
 	NdiNetworkReport m_network_report;
 	ChangeNotifier *m_network_change_notifier = nullptr;
 	ChangeNotifier *m_sender_change_notifier = nullptr;
 	ChangeNotifier *m_receiver_change_notifier = nullptr;
 };
 
+// Switches monitoring on or off as the user's choice: saves it, and has everything
+// that shows it (the dialog, source/filter properties, Output settings) follow.
+// Switching off waits for the monitor thread to stop, which gives up its current pass.
+// Safe to call from any thread except the monitor thread.
+void set_network_monitor_enabled(bool enabled);
+
+// The Network Monitor's obs-websocket requests; see docs/websockets.md.
+// Register once every module has loaded. After the stop returns no request is using
+// network_monitor, and later ones are refused.
+void network_monitor_register_websocket_requests();
+void network_monitor_stop_websocket_requests();
+
 std::string getFormattedReceiverReport(const NetworkMonitor::ReceiverInfoMap &m_receivers);
 std::string getFormattedSenderReport(const NetworkMonitor::SenderInfoMap &m_senders);
 void dumpAdapterReportToLog(const NdiNetworkReport &m_network_report);
-void dumpReceiverReportToLog(const NetworkMonitor::ReceiverInfoMap &m_receivers);
-void dumpSenderReportToLog(const NetworkMonitor::SenderInfoMap &m_senders);
+// By NDI name
+void dumpReceiverReportToLog(const std::vector<std::pair<std::string, NDIReceiverStats>> &receivers);
+void dumpSenderReportToLog(const std::vector<std::pair<std::string, NDISenderStats>> &senders);

@@ -281,7 +281,12 @@ An audio filter's stream has no picture, so a receiver connects to it with
 | `test_filter_output.py` | `ndi_filter` publishes its source alone; `ndi_audiofilter` publishes audio; removing the filter ends the stream. |
 | `test_preview_output.py` | In studio mode the Preview Output publishes the preview scene. |
 | `test_settings_persistence.py` | Source settings and the main output's on/off, also when set over obs-websocket, survive a restart. |
+| `test_network_monitor_websocket.py` | The Network Monitor's obs-websocket requests: reading and switching its state, which survives a restart; refusing a switch without true or false; writing every report to the log; and switching off in under a second. |
 | `test_ndi_helpers.py`, `test_strays.py` | The suite's own helpers and guard, with no OBS. |
+
+`websocket_requests.html` is not a test: it is a page to send the plugin's
+obs-websocket requests by hand (see [docs/websockets.md](../../docs/websockets.md)).
+Open it in a browser and connect it to an OBS with the plugin.
 
 Not covered: the `ndi_behavior` setting (what the source does while not
 visible), the dialogs, the update check, and PTZ and tally.

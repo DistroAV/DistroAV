@@ -18,8 +18,10 @@
 
 #include "plugin-main.h"
 #include "network-monitor.h"
+#include "network-monitor-dialog.h"
 #include "config-notifier.h"
 #include "ndi-network-report.h"
+#include "obs-support/obs-websocket-vendor.hpp"
 #include <array>
 #include <cmath>
 #include <cstring>
@@ -209,10 +211,14 @@ void NetworkMonitor::setEnabled(bool enabled)
 		m_thread = std::thread(&NetworkMonitor::monitorLoop, this);
 	} else {
 		// Stop the capture functions first, then wake the monitor thread
-		// immediately and wait for it to exit cleanly. m_mutex must not be held
-		// here: the thread takes it while waking.
+		// immediately and wait for it to exit cleanly. m_running changes under
+		// m_mutex so that a thread about to sleep cannot miss it, but the lock must
+		// not be held for the join: the thread takes it while waking.
 		m_enabled.store(false);
-		m_running.store(false);
+		{
+			std::lock_guard<std::mutex> lock(m_mutex);
+			m_running.store(false);
+		}
 		m_cv.notify_all();
 		if (m_thread.joinable())
 			m_thread.join();
@@ -224,6 +230,12 @@ std::vector<std::string> NetworkMonitor::getNDISourceList()
 	if (!m_enabled.load())
 		updateNDISourceList(false);
 
+	std::lock_guard<std::mutex> lock(m_list_mutex);
+	return m_ndi_source_list;
+}
+
+std::vector<std::string> NetworkMonitor::getCachedNDISourceList() const
+{
 	std::lock_guard<std::mutex> lock(m_list_mutex);
 	return m_ndi_source_list;
 }
@@ -485,16 +497,11 @@ std::string getFormattedSenderReport(const NetworkMonitor::SenderInfoMap &m_send
 	return out.str();
 }
 
-void dumpSenderReportToLog(const NetworkMonitor::SenderInfoMap &m_senders)
+void dumpSenderReportToLog(const std::vector<std::pair<std::string, NDISenderStats>> &senders)
 {
 	const char reportHeader[] = "NDI Sender Report";
 	obs_log(LOG_INFO, "%s ----------------------------------------", reportHeader);
-	for (const auto &pair : m_senders) {
-		const auto &sender = pair.second;
-		if (!sender)
-			continue;
-		std::string ndi_name = sender->get_ndi_name();
-		const auto snapshot = sender->getReportSnapshot();
+	for (const auto &[ndi_name, snapshot] : senders) {
 		obs_log(LOG_INFO, "%s '%s' Format: %s", reportHeader, ndi_name.c_str(),
 			snapshot.format_description.c_str());
 		obs_log(LOG_INFO, "%s '%s' Receivers: %zu", reportHeader, ndi_name.c_str(), snapshot.receivers);
@@ -563,17 +570,11 @@ void dumpAdapterReportToLog(const NdiNetworkReport &m_network_report)
 	}
 }
 
-void dumpReceiverReportToLog(const NetworkMonitor::ReceiverInfoMap &m_receivers)
+void dumpReceiverReportToLog(const std::vector<std::pair<std::string, NDIReceiverStats>> &receivers)
 {
 	const char reportHeader[] = "NDI Receiver Report";
 	obs_log(LOG_INFO, "%s ----------------------------------------", reportHeader);
-	for (const auto &pair : m_receivers) {
-		const auto &receiver = pair.second;
-		if (!receiver)
-			continue;
-
-		std::string ndi_name = receiver->get_ndi_name();
-		const auto snapshot = receiver->getReportSnapshot();
+	for (const auto &[ndi_name, snapshot] : receivers) {
 		obs_log(LOG_INFO, "%s '%s' OBS Source Name: %s", reportHeader, ndi_name.c_str(),
 			snapshot.obs_source_name.c_str());
 		obs_log(LOG_INFO, "%s '%s' Dropped frames: %zu", reportHeader, ndi_name.c_str(),
@@ -603,11 +604,13 @@ void dumpReceiverReportToLog(const NetworkMonitor::ReceiverInfoMap &m_receivers)
 
 std::string NetworkMonitor::getFormattedReceiverReport() const
 {
+	std::lock_guard<std::mutex> lock(m_mutex);
 	return ::getFormattedReceiverReport(m_receivers);
 }
 
 std::string NetworkMonitor::getFormattedSenderReport() const
 {
+	std::lock_guard<std::mutex> lock(m_mutex);
 	return ::getFormattedSenderReport(m_senders);
 }
 ReceiverInfo *NetworkMonitor::registerReceiver(obs_source_t *ndi_source)
@@ -695,10 +698,15 @@ void NetworkMonitor::monitorLoop()
 {
 	while (m_running.load()) {
 
+		// Switching monitoring off waits for this thread, so a pass is given up
+		// between its slow steps rather than finished.
 		updateNDISourceList();
+		if (!m_running.load())
+			break;
 
 		updateNetworkReport(); // modifies m_network_report.adapters
-		UpdateNicbps(m_network_report.adapters);
+		if (!m_running.load())
+			break;
 
 		notifyNetworkChange(); // Notify the UI that the network report has changed, so it can update the table view.
 
@@ -822,13 +830,18 @@ void NetworkMonitor::onReceiverChanged(StatusMap before, StatusMap now)
 void NetworkMonitor::updateNetworkReport()
 {
 	NdiNetworkReport new_report = DiagnoseNdiNetwork();
+
+	// Worked out on a copy, as the diagnosis and UpdateNicbps() ask the system about
+	// every adapter: the graphics thread can want the lock. Only this thread changes
+	// the adapters, so the copy is still current when it is put back.
+	std::vector<NdiAdapterInfo> adapters = getAllAdapterInfo();
 	for (auto &adapter : new_report.adapters) {
 		// Find the corresponding adapter in the existing report
-		auto it = std::find_if(m_network_report.adapters.begin(), m_network_report.adapters.end(),
+		auto it = std::find_if(adapters.begin(), adapters.end(),
 				       [&adapter](const NdiAdapterInfo &existing_adapter) {
 					       return existing_adapter.luid.Value == adapter.luid.Value;
 				       });
-		if (it != m_network_report.adapters.end()) {
+		if (it != adapters.end()) {
 			// Update the existing adapter's information with the new data
 			it->inBps = adapter.inBps;
 			it->outBps = adapter.outBps;
@@ -846,63 +859,70 @@ void NetworkMonitor::updateNetworkReport()
 			it->filePrinterSharing = adapter.filePrinterSharing;
 		} else {
 			// If the adapter is new, add it to the existing report
-			m_network_report.adapters.push_back(adapter);
+			adapters.push_back(adapter);
 		}
 	}
 	// remove any adapters that are no longer present in the new report
-	m_network_report.adapters.erase(
-		std::remove_if(m_network_report.adapters.begin(), m_network_report.adapters.end(),
-			       [&new_report](const NdiAdapterInfo &existing_adapter) {
-				       return std::none_of(new_report.adapters.begin(), new_report.adapters.end(),
-							   [&existing_adapter](const NdiAdapterInfo &adapter) {
-								   return existing_adapter.luid.Value ==
-									  adapter.luid.Value;
-							   });
-			       }),
-		m_network_report.adapters.end());
+	adapters.erase(std::remove_if(adapters.begin(), adapters.end(),
+				      [&new_report](const NdiAdapterInfo &existing_adapter) {
+					      return std::none_of(new_report.adapters.begin(),
+								  new_report.adapters.end(),
+								  [&existing_adapter](const NdiAdapterInfo &adapter) {
+									  return existing_adapter.luid.Value ==
+										 adapter.luid.Value;
+								  });
+				      }),
+		       adapters.end());
+	UpdateNicbps(adapters);
+
+	std::lock_guard<std::mutex> lock(m_mutex);
+	m_network_report.adapters.swap(adapters);
+}
+
+bool NetworkMonitor::waitForNDISources()
+{
+	// Up to 1s, in slices: switching monitoring off has to wait for this, and the
+	// finder is let go in between for a caller that refreshes the list itself.
+	constexpr int kSlices = 10;
+	constexpr uint32_t kSliceMs = 100;
+	for (int i = 0; i < kSlices && m_running.load(); ++i) {
+		std::lock_guard<std::mutex> lock(m_find_mutex);
+		if (ndiLib->find_wait_for_sources(m_ndi_find, kSliceMs))
+			break;
+	}
+	return m_running.load();
+}
+
+std::vector<std::string> NetworkMonitor::findNDISources()
+{
+	// The names are copied while the lock is held; the SDK only guarantees the
+	// returned array until the next find call, which any thread may make.
+	std::lock_guard<std::mutex> lock(m_find_mutex);
+	uint32_t n_sources = 0;
+	const NDIlib_source_t *sources = ndiLib->find_get_current_sources(m_ndi_find, &n_sources);
+	std::vector<std::string> names;
+	names.reserve(n_sources);
+	for (uint32_t i = 0; i < n_sources; ++i)
+		names.push_back(std::string(sources[i].p_ndi_name ? sources[i].p_ndi_name : ""));
+	return names;
 }
 
 void NetworkMonitor::updateNDISourceList(bool wait)
 {
 	// Safety check to avoid crash if the Lib is not loaded.
-	if (!ndiLib) {
+	if (!ndiLib || !m_ndi_find) {
 		return;
 	}
 
+	// While waiting, go on for as long as more sources keep turning up.
 	std::vector<std::string> newList;
-	if (wait) {
-		uint32_t n_sources = 0;
-		uint32_t last_n_sources = 0;
-		const NDIlib_source_t *sources = NULL;
-		do {
-			std::lock_guard<std::mutex> lock(m_mutex);
-
-			if (ndiLib && m_ndi_find)
-				ndiLib->find_wait_for_sources(m_ndi_find, 1000);
-			last_n_sources = n_sources;
-
-			n_sources = 0;
-			if (ndiLib)
-				sources = ndiLib->find_get_current_sources(m_ndi_find, &n_sources);
-		} while (n_sources > last_n_sources);
-
-		newList.reserve(n_sources);
-		for (uint32_t i = 0; i < n_sources; ++i) {
-			std::string name = std::string(sources[i].p_ndi_name ? sources[i].p_ndi_name : "");
-			newList.push_back(name);
-		}
-	} else {
-		// The names are copied while the lock is held; the SDK only guarantees the
-		// returned array until the next find call.
-		std::lock_guard<std::mutex> lock(m_mutex);
-		if (!m_ndi_find)
+	size_t last_n_sources = 0;
+	do {
+		last_n_sources = newList.size();
+		if (wait && !waitForNDISources())
 			return;
-		uint32_t n_sources = 0;
-		const NDIlib_source_t *sources = ndiLib->find_get_current_sources(m_ndi_find, &n_sources);
-		newList.reserve(n_sources);
-		for (uint32_t i = 0; i < n_sources; ++i)
-			newList.push_back(std::string(sources[i].p_ndi_name ? sources[i].p_ndi_name : ""));
-	}
+		newList = findNDISources();
+	} while (wait && newList.size() > last_n_sources);
 
 	std::vector<std::string> oldList;
 	{
@@ -992,7 +1012,138 @@ std::string NetworkMonitor::getFormatDescription(int xres, int yres, int frame_r
 
 void NetworkMonitor::dumpNetworkReportToLog() const
 {
-	dumpSenderReportToLog(m_senders);
-	dumpReceiverReportToLog(m_receivers);
-	dumpAdapterReportToLog(m_network_report);
+	// Everything is copied under the lock: senders and receivers come and go on other
+	// threads, and the monitor thread rewrites their statistics while holding it. It
+	// is written without the lock, which the graphics thread can want.
+	std::vector<std::pair<std::string, NDISenderStats>> senders;
+	std::vector<std::pair<std::string, NDIReceiverStats>> receivers;
+	NdiNetworkReport network_report;
+	{
+		std::lock_guard<std::mutex> lock(m_mutex);
+		for (const auto &pair : m_senders)
+			senders.emplace_back(pair.second->get_ndi_name(), pair.second->getReportSnapshot());
+		for (const auto &pair : m_receivers)
+			receivers.emplace_back(pair.second->get_ndi_name(), pair.second->getReportSnapshot());
+		network_report = m_network_report;
+	}
+	dumpSenderReportToLog(senders);
+	dumpReceiverReportToLog(receivers);
+	dumpAdapterReportToLog(network_report);
+}
+
+void set_network_monitor_enabled(bool enabled)
+{
+	network_monitor->setEnabled(enabled);
+	// Not reloaded first: that would rewrite the output settings held in Config,
+	// which the UI thread uses.
+	Config::Current(false)->NetworkMonitorEnabled(enabled);
+
+	// Nudge the live views (source/filter properties, Output settings) so
+	// they show "Network Monitor off" / resume updating right away.
+	for (const auto &sender : network_monitor->getAllSenderInfo())
+		sender->notify_change();
+	for (const auto &receiver : network_monitor->getAllReceiverInfo())
+		receiver->notify_change();
+	emit ConfigNotifier::instance() -> configChanged();
+}
+
+namespace {
+// Held for the whole of a request, so that they go one at a time and
+// network_monitor is not deleted under one. A request must not wait for the UI
+// thread, which waits for this when the plugin unloads.
+std::mutex s_websocket_mutex;
+bool s_websocket_open = false;
+
+void websocket_error(obs_data_t *response, const char *error, const char *message)
+{
+	obs_data_set_string(response, "error", error);
+	obs_data_set_string(response, "message", message);
+}
+
+bool websocket_get_bool(obs_data_t *request, const char *name, bool &value)
+{
+	obs_data_item_t *item = request ? obs_data_item_byname(request, name) : nullptr;
+	const bool found = item && obs_data_item_gettype(item) == OBS_DATA_BOOLEAN;
+	if (found)
+		value = obs_data_item_get_bool(item);
+	obs_data_item_release(&item);
+	return found;
+}
+
+void websocket_get_enabled(obs_data_t *, obs_data_t *response, void *)
+{
+	std::lock_guard<std::mutex> lock(s_websocket_mutex);
+	if (!s_websocket_open) {
+		websocket_error(response, "not_available", "The Network Monitor is not running");
+		return;
+	}
+	obs_data_set_bool(response, "enabled", network_monitor->isEnabled());
+}
+
+void websocket_set_enabled(obs_data_t *request, obs_data_t *response, void *)
+{
+	std::lock_guard<std::mutex> lock(s_websocket_mutex);
+	if (!s_websocket_open) {
+		websocket_error(response, "not_available", "The Network Monitor is not running");
+		return;
+	}
+
+	bool enabled = false;
+	if (!websocket_get_bool(request, "enabled", enabled)) {
+		websocket_error(response, "invalid_request", "'enabled' must be given, as true or false");
+		return;
+	}
+
+	if (enabled != network_monitor->isEnabled()) {
+		obs_log(LOG_INFO, "Network Monitor switched %s over obs-websocket", enabled ? "on" : "off");
+		set_network_monitor_enabled(enabled);
+	}
+	obs_data_set_bool(response, "enabled", network_monitor->isEnabled());
+}
+
+void websocket_dump_to_log(obs_data_t *, obs_data_t *response, void *)
+{
+	std::lock_guard<std::mutex> lock(s_websocket_mutex);
+	if (!s_websocket_open) {
+		websocket_error(response, "not_available", "The Network Monitor is not running");
+		return;
+	}
+
+	// As in the dialog, where the button is greyed out: there is nothing current to report.
+	if (!network_monitor->isEnabled()) {
+		websocket_error(response, "monitor_off", "The Network Monitor is off");
+		return;
+	}
+
+	network_monitor->dumpNetworkReportToLog();
+	// The NDI configuration is read by a widget, so that part is the UI thread's.
+	obs_queue_task(OBS_TASK_UI, [](void *) { dump_ndi_config_to_log(); }, nullptr, false);
+}
+} // namespace
+
+void network_monitor_register_websocket_requests()
+{
+	proc_handler_t *ph = obs_websocket::get_proc_handler();
+	if (!ph) {
+		obs_log(LOG_INFO, "obs-websocket is not available: no Network Monitor requests");
+		return;
+	}
+
+	{
+		std::lock_guard<std::mutex> lock(s_websocket_mutex);
+		s_websocket_open = network_monitor != nullptr;
+	}
+
+	void *vendor = obs_websocket::register_vendor(ph, PLUGIN_NAME);
+	if (!vendor ||
+	    !obs_websocket::register_request(ph, vendor, "GetNetworkMonitorEnabled", websocket_get_enabled) ||
+	    !obs_websocket::register_request(ph, vendor, "SetNetworkMonitorEnabled", websocket_set_enabled) ||
+	    !obs_websocket::register_request(ph, vendor, "DumpNetworkMonitorToLog", websocket_dump_to_log))
+		obs_log(LOG_WARNING, "Could not register the Network Monitor requests with obs-websocket");
+}
+
+void network_monitor_stop_websocket_requests()
+{
+	std::lock_guard<std::mutex> lock(s_websocket_mutex);
+	s_websocket_open = false;
 }
