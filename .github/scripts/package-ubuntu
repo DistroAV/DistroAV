@@ -158,7 +158,11 @@ ${_usage_host:-}"
   } else {
     log_group "Archiving ${product_name}..."
     local distro=$(. /etc/os-release && print -r -- "${ID}-${VERSION_ID}")
-    local output_name="${product_name}-${product_version}-${distro}-${target##*-}"
+    # Same naming as the .deb, see cmake/linux/defaults.cmake
+    local distro_tag=''
+    autoload -Uz is-at-least
+    if [[ ${distro} == ubuntu-* ]] && ! is-at-least 26 ${distro#ubuntu-}; then distro_tag='-ubuntu24'; fi
+    local output_name="${product_name}-${product_version}${distro_tag}-${target##*-}-linux-gnu"
     local _tarflags='cJf'
     if (( _loglevel > 1 || ${+CI} )) _tarflags="v${_tarflags}"
 

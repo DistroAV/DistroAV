@@ -16,14 +16,14 @@ set(CPACK_PACKAGE_NAME "${CMAKE_PROJECT_NAME}")
 set(CPACK_PACKAGE_VERSION "${CMAKE_PROJECT_VERSION}")
 set(CPACK_PACKAGE_FILE_NAME "${CPACK_PACKAGE_NAME}-${CPACK_PACKAGE_VERSION}")
 
-# Name packages <name>-<version>-<distro>-<arch> (e.g. distroav-6.2.3-ubuntu-26.04-x86_64.deb),
+# Name packages <name>-<version>-<arch>-linux-gnu, except before Ubuntu 26: <name>-<version>-ubuntu24-<arch>-linux-gnu,
 # as .deb dependencies differ between distribution releases
 cmake_host_system_information(RESULT _distro_id QUERY DISTRIB_ID)
 cmake_host_system_information(RESULT _distro_version QUERY DISTRIB_VERSION_ID)
-if(_distro_id AND _distro_version)
-  string(APPEND CPACK_PACKAGE_FILE_NAME "-${_distro_id}-${_distro_version}")
+if(_distro_id STREQUAL "ubuntu" AND _distro_version VERSION_LESS 26)
+  string(APPEND CPACK_PACKAGE_FILE_NAME "-ubuntu24")
 endif()
-string(APPEND CPACK_PACKAGE_FILE_NAME "-${CMAKE_SYSTEM_PROCESSOR}")
+string(APPEND CPACK_PACKAGE_FILE_NAME "-${CMAKE_SYSTEM_PROCESSOR}-linux-gnu")
 
 set(CPACK_GENERATOR "DEB")
 set(CPACK_DEBIAN_PACKAGE_SHLIBDEPS ON)
