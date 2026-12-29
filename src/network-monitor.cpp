@@ -497,16 +497,11 @@ std::string getFormattedSenderReport(const NetworkMonitor::SenderInfoMap &m_send
 	return out.str();
 }
 
-void dumpSenderReportToLog(const NetworkMonitor::SenderInfoMap &m_senders)
+void dumpSenderReportToLog(const std::vector<std::pair<std::string, NDISenderStats>> &senders)
 {
 	const char reportHeader[] = "NDI Sender Report";
 	obs_log(LOG_INFO, "%s ----------------------------------------", reportHeader);
-	for (const auto &pair : m_senders) {
-		const auto &sender = pair.second;
-		if (!sender)
-			continue;
-		std::string ndi_name = sender->get_ndi_name();
-		const auto snapshot = sender->getReportSnapshot();
+	for (const auto &[ndi_name, snapshot] : senders) {
 		obs_log(LOG_INFO, "%s '%s' Format: %s", reportHeader, ndi_name.c_str(),
 			snapshot.format_description.c_str());
 		obs_log(LOG_INFO, "%s '%s' Receivers: %zu", reportHeader, ndi_name.c_str(), snapshot.receivers);
@@ -575,17 +570,11 @@ void dumpAdapterReportToLog(const NdiNetworkReport &m_network_report)
 	}
 }
 
-void dumpReceiverReportToLog(const NetworkMonitor::ReceiverInfoMap &m_receivers)
+void dumpReceiverReportToLog(const std::vector<std::pair<std::string, NDIReceiverStats>> &receivers)
 {
 	const char reportHeader[] = "NDI Receiver Report";
 	obs_log(LOG_INFO, "%s ----------------------------------------", reportHeader);
-	for (const auto &pair : m_receivers) {
-		const auto &receiver = pair.second;
-		if (!receiver)
-			continue;
-
-		std::string ndi_name = receiver->get_ndi_name();
-		const auto snapshot = receiver->getReportSnapshot();
+	for (const auto &[ndi_name, snapshot] : receivers) {
 		obs_log(LOG_INFO, "%s '%s' OBS Source Name: %s", reportHeader, ndi_name.c_str(),
 			snapshot.obs_source_name.c_str());
 		obs_log(LOG_INFO, "%s '%s' Dropped frames: %zu", reportHeader, ndi_name.c_str(),
@@ -840,16 +829,17 @@ void NetworkMonitor::updateNetworkReport()
 {
 	NdiNetworkReport new_report = DiagnoseNdiNetwork();
 
-	// Only the update is under the lock, not the slow diagnosis: other threads
-	// read the adapters (the dialog, a report being written to the log).
-	std::lock_guard<std::mutex> lock(m_mutex);
+	// Worked out on a copy, as the diagnosis and UpdateNicbps() ask the system about
+	// every adapter: the graphics thread can want the lock. Only this thread changes
+	// the adapters, so the copy is still current when it is put back.
+	std::vector<NdiAdapterInfo> adapters = getAllAdapterInfo();
 	for (auto &adapter : new_report.adapters) {
 		// Find the corresponding adapter in the existing report
-		auto it = std::find_if(m_network_report.adapters.begin(), m_network_report.adapters.end(),
+		auto it = std::find_if(adapters.begin(), adapters.end(),
 				       [&adapter](const NdiAdapterInfo &existing_adapter) {
 					       return existing_adapter.luid.Value == adapter.luid.Value;
 				       });
-		if (it != m_network_report.adapters.end()) {
+		if (it != adapters.end()) {
 			// Update the existing adapter's information with the new data
 			it->inBps = adapter.inBps;
 			it->outBps = adapter.outBps;
@@ -867,21 +857,24 @@ void NetworkMonitor::updateNetworkReport()
 			it->filePrinterSharing = adapter.filePrinterSharing;
 		} else {
 			// If the adapter is new, add it to the existing report
-			m_network_report.adapters.push_back(adapter);
+			adapters.push_back(adapter);
 		}
 	}
 	// remove any adapters that are no longer present in the new report
-	m_network_report.adapters.erase(
-		std::remove_if(m_network_report.adapters.begin(), m_network_report.adapters.end(),
-			       [&new_report](const NdiAdapterInfo &existing_adapter) {
-				       return std::none_of(new_report.adapters.begin(), new_report.adapters.end(),
-							   [&existing_adapter](const NdiAdapterInfo &adapter) {
-								   return existing_adapter.luid.Value ==
-									  adapter.luid.Value;
-							   });
-			       }),
-		m_network_report.adapters.end());
-	UpdateNicbps(m_network_report.adapters);
+	adapters.erase(std::remove_if(adapters.begin(), adapters.end(),
+				      [&new_report](const NdiAdapterInfo &existing_adapter) {
+					      return std::none_of(new_report.adapters.begin(),
+								  new_report.adapters.end(),
+								  [&existing_adapter](const NdiAdapterInfo &adapter) {
+									  return existing_adapter.luid.Value ==
+										 adapter.luid.Value;
+								  });
+				      }),
+		       adapters.end());
+	UpdateNicbps(adapters);
+
+	std::lock_guard<std::mutex> lock(m_mutex);
+	m_network_report.adapters.swap(adapters);
 }
 
 bool NetworkMonitor::waitForNDISources()
@@ -1017,12 +1010,23 @@ std::string NetworkMonitor::getFormatDescription(int xres, int yres, int frame_r
 
 void NetworkMonitor::dumpNetworkReportToLog() const
 {
-	// Held throughout: senders and receivers come and go on other threads, and the
-	// monitor thread rewrites their statistics while holding it.
-	std::lock_guard<std::mutex> lock(m_mutex);
-	dumpSenderReportToLog(m_senders);
-	dumpReceiverReportToLog(m_receivers);
-	dumpAdapterReportToLog(m_network_report);
+	// Everything is copied under the lock: senders and receivers come and go on other
+	// threads, and the monitor thread rewrites their statistics while holding it. It
+	// is written without the lock, which the graphics thread can want.
+	std::vector<std::pair<std::string, NDISenderStats>> senders;
+	std::vector<std::pair<std::string, NDIReceiverStats>> receivers;
+	NdiNetworkReport network_report;
+	{
+		std::lock_guard<std::mutex> lock(m_mutex);
+		for (const auto &pair : m_senders)
+			senders.emplace_back(pair.second->get_ndi_name(), pair.second->getReportSnapshot());
+		for (const auto &pair : m_receivers)
+			receivers.emplace_back(pair.second->get_ndi_name(), pair.second->getReportSnapshot());
+		network_report = m_network_report;
+	}
+	dumpSenderReportToLog(senders);
+	dumpReceiverReportToLog(receivers);
+	dumpAdapterReportToLog(network_report);
 }
 
 void set_network_monitor_enabled(bool enabled)

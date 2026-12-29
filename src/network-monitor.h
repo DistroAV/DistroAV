@@ -227,5 +227,6 @@ void network_monitor_stop_websocket_requests();
 std::string getFormattedReceiverReport(const NetworkMonitor::ReceiverInfoMap &m_receivers);
 std::string getFormattedSenderReport(const NetworkMonitor::SenderInfoMap &m_senders);
 void dumpAdapterReportToLog(const NdiNetworkReport &m_network_report);
-void dumpReceiverReportToLog(const NetworkMonitor::ReceiverInfoMap &m_receivers);
-void dumpSenderReportToLog(const NetworkMonitor::SenderInfoMap &m_senders);
+// By NDI name
+void dumpReceiverReportToLog(const std::vector<std::pair<std::string, NDIReceiverStats>> &receivers);
+void dumpSenderReportToLog(const std::vector<std::pair<std::string, NDISenderStats>> &senders);
