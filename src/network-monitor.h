@@ -218,7 +218,7 @@ private:
 // Safe to call from any thread except the monitor thread.
 void set_network_monitor_enabled(bool enabled);
 
-// The Network Monitor's obs-websocket requests; see docs/agent_docs/architecture.md.
+// The Network Monitor's obs-websocket requests; see docs/websockets.md.
 // Register once every module has loaded. After the stop returns no request is using
 // network_monitor, and later ones are refused.
 void network_monitor_register_websocket_requests();

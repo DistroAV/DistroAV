@@ -283,6 +283,10 @@ An audio filter's stream has no picture, so a receiver connects to it with
 | `test_settings_persistence.py` | Source settings and the main output's on/off, also when set over obs-websocket, survive a restart. |
 | `test_ndi_helpers.py`, `test_strays.py` | The suite's own helpers and guard, with no OBS. |
 
+`websocket_requests.html` is not a test: it is a page to send the plugin's
+obs-websocket requests by hand (see [docs/websockets.md](../../docs/websockets.md)).
+Open it in a browser and connect it to an OBS with the plugin.
+
 Not covered: the `ndi_behavior` setting (what the source does while not
 visible), the dialogs, the update check, and PTZ and tally.
 Nothing here asserts latency or dropped frames: those are timing properties and

@@ -9,7 +9,9 @@ starts a real OBS with the built plugin and checks it over obs-websocket and NDI
 building and exercising the plugin inside OBS.
 
 For anything not covered here, see [docs/agent_docs/architecture.md](docs/agent_docs/architecture.md)
-and [docs/agent_docs/build-system.md](docs/agent_docs/build-system.md).
+and [docs/agent_docs/build-system.md](docs/agent_docs/build-system.md). The
+obs-websocket requests the plugin adds and supports are in
+[docs/websockets.md](docs/websockets.md); update it when you change them.
 
 ## Build (Windows)
 

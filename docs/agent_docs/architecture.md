@@ -66,27 +66,6 @@ Each corresponds to one `obs_*_info` struct registered in `plugin-main.cpp`:
 - [`data/locale/`](../../data/locale) — translation `.ini` files, one per
   language, keyed by the same string IDs used via `Str("NDIPlugin....")` in C++.
 
-## obs-websocket requests
-
-The Network Monitor can be controlled over obs-websocket, with `CallVendorRequest`
-and the vendor name `distroav`. The handlers are at the end of
-[`network-monitor.cpp`](../../src/network-monitor.cpp), and the part of
-obs-websocket's vendor API they use is in
-[`obs-websocket-vendor.hpp`](../../src/obs-support/obs-websocket-vendor.hpp).
-
-| `requestType` | `requestData` | Effect |
-|---|---|---|
-| `GetNetworkMonitorEnabled` | none | Answers `{"enabled": <state>}` and changes nothing. |
-| `SetNetworkMonitorEnabled` | `{"enabled": true\|false}` | Same as the dialog's "Monitor" checkbox, and saved like it. Answers `{"enabled": <state>}`. Switching off gives up the current pass, and answers once the monitor has stopped (a fraction of a second). |
-| `DumpNetworkMonitorToLog` | none | Same as the dialog's "Dump to OBS Log", without the confirmation. The figures are those of the monitor's last pass (one about every second), so they are empty just after switching on. The NDI Config Report may be written just after the answer. |
-
-A request that fails answers with `error` and `message` in its response data:
-`invalid_request` (`enabled` missing or not a boolean), `monitor_off` (nothing to
-dump while monitoring is off) or `not_available` (OBS is closing).
-
-The handlers run on obs-websocket's threads and must not wait for the UI thread,
-which waits for a request in progress when the plugin unloads.
-
 ## Threading model (read before touching source/output code)
 
 NDI frame receive/send happens off the Qt/UI thread. `ndi-source.cpp` and

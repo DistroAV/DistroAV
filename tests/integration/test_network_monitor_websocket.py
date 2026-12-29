@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 """Covers the Network Monitor's obs-websocket requests: reading whether it is
-on, switching it on and off, and writing its report to OBS's log. See "obs-websocket requests"
-in docs/agent_docs/architecture.md.
+on, switching it on and off, and writing its report to OBS's log. See
+docs/websockets.md.
 """
 
 import time
