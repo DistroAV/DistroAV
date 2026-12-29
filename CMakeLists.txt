@@ -14,6 +14,9 @@ include(helpers)
 add_library(${CMAKE_PROJECT_NAME} MODULE)
 
 find_package(libobs REQUIRED)
+if(libobs_VERSION VERSION_LESS "31")
+  message(FATAL_ERROR "libobs 31 or higher is required (found ${libobs_VERSION})")
+endif()
 target_link_libraries(${CMAKE_PROJECT_NAME} PRIVATE OBS::libobs)
 
 find_package(CURL REQUIRED)
@@ -73,17 +76,40 @@ target_sources(
     src/obs-support/remote-text.hpp
     src/sync-debug.cpp
     src/sync-debug.h
+    src/canvas-output.cpp
+    src/canvas-output.h
     src/config.cpp
     src/config.h
     src/config-notifier.cpp
     src/config-notifier.h
+    src/change-notifier.cpp
+    src/change-notifier.h
+    src/network-monitor.cpp
+    src/network-monitor.h
+    src/ndi-sender-report.cpp
+    src/ndi-sender-report.h
+    src/ndi-receiver-report.cpp
+    src/ndi-receiver-report.h
+    src/ndi-network-report.h
+    src/ndi-network-report.cpp
+    src/ndi-config-widget.h
     src/main-output.cpp
+    src/ndi-adapter-table-widget.cpp
+    src/ndi-adapter-table-widget.h
+    src/ndi-sender-table-widget.cpp
+    src/ndi-sender-table-widget.h
+    src/ndi-receiver-table-widget.cpp
+    src/ndi-receiver-table-widget.h
+    src/network-monitor-dialog.cpp
+    src/network-monitor-dialog.h
     src/main-output.h
     src/ndi-filter.cpp
     src/ndi-finder.h
     src/ndi-finder.cpp
     src/ndi-output.cpp
     src/test-output.cpp
+    src/ndi-ptz.cpp
+    src/ndi-ptz.h
     src/ndi-source.cpp
     src/plugin-main.cpp
     src/plugin-main.h

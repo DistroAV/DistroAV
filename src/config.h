@@ -42,6 +42,12 @@
  * AutoCheckForUpdates=true
  * MainOutputGroups=
  * PreviewOutputGroups=
+ * CanvasOutputEnabled=false
+ * CanvasOutputName=OBS Canvas
+ * CanvasOutputGroups=
+ * CanvasOutputCanvasUuid=
+ * CanvasOutputCanvasName=
+ * CanvasOutputAudioTrack=1
  * ```
  */
 class Config {
@@ -87,6 +93,12 @@ public:
 	bool PreviewOutputEnabled;
 	QString PreviewOutputName;
 	QString PreviewOutputGroups;
+	bool CanvasOutputEnabled;
+	QString CanvasOutputName;
+	QString CanvasOutputGroups;
+	QString CanvasOutputCanvasUuid;
+	QString CanvasOutputCanvasName;
+	int CanvasOutputAudioTrack; // 1-6, the OBS audio track sent over NDI
 	bool TallyProgramEnabled;
 	bool TallyPreviewEnabled;
 
@@ -100,10 +112,43 @@ public:
 	int MinAutoUpdateCheckIntervalSeconds();
 	void MinAutoUpdateCheckIntervalSeconds(int seconds);
 
+	// Network Monitor dialog state, persisted so it can be restored across
+	// restarts: whether it was open, and its last known screen geometry.
+	// LocX/LocY/Width/Height default to -1, meaning "never saved" - callers
+	// should leave the dialog's Qt-computed placement/size alone in that case.
+	bool NetworkMonitorUp();
+	void NetworkMonitorUp(bool value);
+	// Whether the Network Monitor's "Monitor" checkbox is on, i.e. statistics are
+	// recorded and the monitor thread runs (independently of the dialog being
+	// open). Defaults to true.
+	bool NetworkMonitorEnabled();
+	void NetworkMonitorEnabled(bool value);
+	int NetworkMonitorLocX();
+	int NetworkMonitorLocY();
+	int NetworkMonitorWidth();
+	int NetworkMonitorHeight();
+	void SetNetworkMonitorGeometry(int x, int y, int width, int height);
+	int NetworkMonitorActiveTab();
+	void NetworkMonitorActiveTab(int index);
+
+	// Per-table column state (show/hide, sort column/direction, width - and
+	// order, since Qt bundles all of it into one QHeaderView::saveState()
+	// blob) for each of the Network Monitor's three tables, base64-encoded
+	// since the config file only stores strings/bools/ints/doubles. Empty
+	// string means "never saved" - callers should leave the header's default
+	// layout alone in that case.
+	QString NetworkMonitorAdapterColumns();
+	void NetworkMonitorAdapterColumns(const QString &value);
+	QString NetworkMonitorSenderColumns();
+	void NetworkMonitorSenderColumns(const QString &value);
+	QString NetworkMonitorReceiverColumns();
+	void NetworkMonitorReceiverColumns(const QString &value);
+
 	void Save();
 
 private:
 	void Load();
+	void SetDefaultsToAppStore();
 	void GlobalToUserMigration();
 	void SetDefaultsToUserStore();
 	Config();
