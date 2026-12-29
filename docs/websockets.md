@@ -1,3 +1,6 @@
+<!-- Written by: Claude:claude-sonnet-5.6
+     Edited and reviewed by: BitRate27 <bitrate27@gmail.com> -->
+
 # obs-websocket support
 
 What DistroAV offers to an [obs-websocket](https://github.com/obsproject/obs-websocket)
@@ -178,6 +181,3 @@ source to receive, and `ndi_filter_ndiname` is the name a filter sends under.
 - [`websocket_requests.html`](../tests/integration/websocket_requests.html) sends the
   requests on this page by hand. Open it in a browser and connect it to OBS.
 - When you add, change or remove a request, update this file and that page.
-
-Written by: Claude.sonnet-5.6
-Editted and Reviewed by: BitRate27 <bitrate27@gmail.com>
