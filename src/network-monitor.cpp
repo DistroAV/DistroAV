@@ -1006,7 +1006,7 @@ void NetworkMonitor::dumpNetworkReportToLog() const
 	}
 	dumpSenderReportToLog(senders);
 	dumpReceiverReportToLog(receivers);
-  dumpAdapterReportToLog(getNetworkReport());
+	dumpAdapterReportToLog(getNetworkReport());
 }
 
 void set_network_monitor_enabled(bool enabled)
