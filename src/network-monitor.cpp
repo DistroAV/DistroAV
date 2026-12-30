@@ -566,11 +566,8 @@ void dumpAdapterReportToLog(const NdiNetworkReport &m_network_report)
 		obs_log(LOG_INFO, "%s '%s' Up: %s", reportHeader, adapterName.c_str(), adapter.isUp ? "Yes" : "No");
 		obs_log(LOG_INFO, "%s '%s' Multi: %s", reportHeader, adapterName.c_str(),
 			adapter.supportsMulticast ? "Yes" : "No");
-		// TestMdns() only tries to join on these adapters, and the round trip is only
-		// tried once joined.
-		const bool joinTested = adapter.isUp && adapter.supportsMulticast && !adapter.looksVirtual;
 		obs_log(LOG_INFO, "%s '%s' Multicast Join: %s", reportHeader, adapterName.c_str(),
-			yesNoOrNA(joinTested, adapter.multicastJoinOk));
+			yesNoOrNA(adapter.multicastJoinTested(), adapter.multicastJoinOk));
 		obs_log(LOG_INFO, "%s '%s' Multicast Round Trip: %s", reportHeader, adapterName.c_str(),
 			yesNoOrNA(adapter.multicastJoinOk, adapter.multicastRoundTripOk));
 		obs_log(LOG_INFO, "%s '%s' Virt: %s", reportHeader, adapterName.c_str(),

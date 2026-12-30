@@ -267,6 +267,11 @@ struct NdiAdapterInfo {
 	// comparable) on all three platforms.
 	bool multicastRoundTripOk = false;
 
+	// Whether TestMdns() tries to join on this adapter at all. Where it does not,
+	// multicastJoinOk is false without having been tested, and is to be shown as
+	// "N/A". Likewise multicastRoundTripOk, which is only tested once joined.
+	bool multicastJoinTested() const { return isUp && supportsMulticast && !looksVirtual; }
+
 	ChangeNotifier *changeNotifier = nullptr;
 };
 

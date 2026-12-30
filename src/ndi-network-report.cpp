@@ -1419,7 +1419,7 @@ static void TestMdns(NdiNetworkReport &report)
 	// Round-trip test every currently-qualifying adapter against its held
 	// (or newly-created) membership socket - see EnsureMulticastMembership().
 	for (auto &a : report.adapters) {
-		if (!a.isUp || a.looksVirtual || !a.supportsMulticast)
+		if (!a.multicastJoinTested())
 			continue;
 
 		auto s = EnsureMulticastMembership(a);
@@ -1656,7 +1656,7 @@ std::string FormatNdiNetworkReport(const NdiNetworkReport &report)
 		std::string status = a.isUp ? "Up" : "Down";
 		std::string netcat = truncate_for_column(NetworkCategoryToString(a.networkCategory), COL_NETCAT);
 		std::string mcast = a.supportsMulticast ? "Yes" : "No"; // static capability, not a live test
-		std::string join = a.isUp && a.supportsMulticast ? (a.multicastJoinOk ? "Yes" : "No") : "n/a";
+		std::string join = a.multicastJoinTested() ? (a.multicastJoinOk ? "Yes" : "No") : "n/a";
 		// Only meaningful when the join itself succeeded - that's the
 		// only case TestMulticastRoundTrip() actually runs (see
 		// TestMdns()), so "n/a" here means "never attempted", not

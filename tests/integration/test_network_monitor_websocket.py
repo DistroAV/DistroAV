@@ -4,6 +4,7 @@ on, switching it on and off, and writing its report to OBS's log. See
 docs/websockets.md.
 """
 
+import re
 import time
 from collections import Counter
 
@@ -12,6 +13,7 @@ from obsws import ObsWebSocketError
 
 VENDOR = "distroav"
 SAVED = "NetworkMonitorEnabled"
+FORMAT_LINE = "NDI Network Monitor Report format: "
 
 
 def switch(obs_world, enabled):
@@ -84,6 +86,66 @@ def test_dump_writes_every_report_to_the_log(obs_world, monitor_on):
     assert written("Adapter", "mDNS bind OK")
     # From the UI thread, after the answer
     obs_world.wait_for(lambda: written("Config", "Allowed Adapter"))
+
+
+def dumped_lines(obs_world):
+    """Dumps, and returns the lines of that dump: (report, name or None, label, value)"""
+    before = obs_world._obs.log_text().count(FORMAT_LINE)
+    dump(obs_world)
+    obs_world.wait_for(lambda: obs_world._obs.log_text().count(FORMAT_LINE) > before)
+    text = obs_world._obs.log_text()
+    text = text[text.rindex(FORMAT_LINE):]
+    assert text.startswith(FORMAT_LINE + "1\n")
+    return [m.groups() for m in re.finditer(
+        r"NDI (Sender|Receiver|Adapter) Report (?:'(.*)' )?([^':\n]+): (.*)", text)]
+
+
+def test_dumped_percentages_are_percentages(obs_world, monitor_on):
+    """Not fractions: the deficit is checked against the frame rates it is worked out from"""
+    values = {}
+
+    def main_output_dumped():
+        values.clear()
+        values.update({label: value for report, name, label, value in dumped_lines(obs_world)
+                       if report == "Sender" and name and obs_world.main_output_name in name})
+        return "@" in values["Format"] and values["FPS"] != "0.00 fps"
+
+    # There are no figures until the monitor has had a pass or two
+    obs_world.wait_for(main_output_dumped, timeout=20, interval=1)
+    percentages = {label: value for label, value in values.items() if label.endswith("%")}
+    assert len(percentages) == 6, values
+    for label, value in percentages.items():
+        assert re.fullmatch(r"-?\d+\.\d\d", value) and value != "-0.00", (label, value)
+
+    # 1920x1080@59.94[UYVY]
+    target = float(re.search(r"@([\d.]+)", values["Format"]).group(1))
+    fps = float(values["FPS"].removesuffix(" fps"))
+    # Both rates are rounded to two decimals in the log
+    assert float(values["FPS Deficit %"]) == pytest.approx((target - fps) / target * 100, abs=0.05), values
+
+
+def test_dumped_adapters_tell_untested_from_failed(obs_world, monitor_on):
+    lines = [line for line in dumped_lines(obs_world) if line[0] == "Adapter"]
+    report = {label: value for _, name, label, value in lines if name is None}
+    # The port is only found to be in use when it cannot be bound
+    if report["mDNS bind OK"] == "Yes":
+        assert report["mDNS port not in use"] == "Yes"
+    assert report["Avahi Running"]
+
+    # Names are not unique (one entry for each address), but "NDI" starts each entry
+    adapters = []
+    for _, name, label, value in lines:
+        if name is None:
+            continue
+        if label == "NDI":
+            adapters.append({})
+        adapters[-1][label] = value
+    assert adapters
+    for adapter in adapters:
+        tested = adapter["Up"] == "Yes" and adapter["Multi"] == "Yes" and adapter["Virt"] == "No"
+        assert (adapter["Multicast Join"] != "N/A") == tested, adapter
+        assert (adapter["Multicast Round Trip"] != "N/A") == (adapter["Multicast Join"] == "Yes"), adapter
+        assert (adapter["Firewall Enabled"] == "N/A") == (adapter["Network Category"] == "Unknown"), adapter
 
 
 def test_switching_off_is_prompt_wherever_the_monitor_is(obs_world, monitor_on):
