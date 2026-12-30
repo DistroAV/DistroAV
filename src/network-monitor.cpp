@@ -882,6 +882,34 @@ void NetworkMonitor::updateNetworkReport()
 	std::swap(m_network_report, new_report);
 }
 
+bool NetworkMonitor::waitForNDISources()
+{
+	// Up to 1s, in slices: switching monitoring off has to wait for this, and the
+	// finder is let go in between for a caller that refreshes the list itself.
+	constexpr int kSlices = 10;
+	constexpr uint32_t kSliceMs = 100;
+	for (int i = 0; i < kSlices && m_running.load(); ++i) {
+		std::lock_guard<std::mutex> lock(m_find_mutex);
+		if (ndiLib->find_wait_for_sources(m_ndi_find, kSliceMs))
+			break;
+	}
+	return m_running.load();
+}
+
+std::vector<std::string> NetworkMonitor::findNDISources()
+{
+	// The names are copied while the lock is held; the SDK only guarantees the
+	// returned array until the next find call, which any thread may make.
+	std::lock_guard<std::mutex> lock(m_find_mutex);
+	uint32_t n_sources = 0;
+	const NDIlib_source_t *sources = ndiLib->find_get_current_sources(m_ndi_find, &n_sources);
+	std::vector<std::string> names;
+	names.reserve(n_sources);
+	for (uint32_t i = 0; i < n_sources; ++i)
+		names.push_back(std::string(sources[i].p_ndi_name ? sources[i].p_ndi_name : ""));
+	return names;
+}
+
 void NetworkMonitor::updateNDISourceList(bool wait)
 {
 	// Safety check to avoid crash if the Lib is not loaded.
@@ -992,9 +1020,9 @@ void NetworkMonitor::dumpNetworkReportToLog() const
 	constexpr int kReportFormat = 1;
 	obs_log(LOG_INFO, "NDI Network Monitor Report format: %d", kReportFormat);
 
-	// Everything is copied under the lock: senders and receivers come and go on other
-	// threads, and the monitor thread rewrites their statistics while holding it. It
-	// is written without the lock, which the graphics thread can want.
+	// These are copied under the lock: senders and receivers come and go on other
+	// threads, and the monitor thread rewrites their statistics while holding it. They
+	// are written without the lock, which the graphics thread can want.
 	std::vector<std::pair<std::string, NDISenderStats>> senders;
 	std::vector<std::pair<std::string, NDIReceiverStats>> receivers;
 	{

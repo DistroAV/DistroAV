@@ -151,7 +151,6 @@ public:
 	NdiNetworkReport getNetworkReport() const
 	{
 		std::lock_guard<std::mutex> lock(m_report_mutex);
-		std::lock_guard<std::mutex> lock(m_mutex);
 		return m_network_report;
 	}
 
@@ -194,7 +193,6 @@ private:
 	bool waitForNDISources();
 	std::vector<std::string> findNDISources();
 	void updateNetworkReport();
-	std::string FormattedReceiverReport(const ReceiverInfoMap &m_receivers) const;
 	mutable std::mutex m_list_mutex;
 	std::vector<std::string> m_ndi_source_list;
 	std::condition_variable m_cv;
@@ -207,9 +205,8 @@ private:
 	SenderInfoMap m_senders;     // map of sender to status info
 	ReceiverInfoMap m_receivers; // map of receiver to status info
 	NDIlib_find_instance_t m_ndi_find;
-	// For m_network_report, which the monitor thread replaces on every pass. Not
-	// m_mutex, which is held while waiting for discovery: this one is only ever held
-	// to copy or swap the report, so that the UI does not wait to show it.
+	// For m_network_report, which the monitor thread replaces on every pass. This one is
+	// only ever held to copy or swap the report, so that the UI does not wait to show it.
 	mutable std::mutex m_report_mutex;
 	// For every use of m_ndi_find. Not m_mutex, which the UI, source creation and
 	// the graphics thread take: they are not to wait for discovery. Never held
