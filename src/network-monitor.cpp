@@ -734,7 +734,7 @@ void NetworkMonitor::monitorLoop()
 		if (!m_running.load())
 			break;
 
-		updateNetworkReport(); // modifies m_network_report.adapters
+		updateNetworkReport(); // replaces m_network_report
 		if (!m_running.load())
 			break;
 

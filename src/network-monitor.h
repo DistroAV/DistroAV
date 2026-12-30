@@ -205,8 +205,9 @@ private:
 	SenderInfoMap m_senders;     // map of sender to status info
 	ReceiverInfoMap m_receivers; // map of receiver to status info
 	NDIlib_find_instance_t m_ndi_find;
-	// For m_network_report, which the monitor thread replaces on every pass. This one is
-	// only ever held to copy or swap the report, so that the UI does not wait to show it.
+	// For m_network_report, which the monitor thread replaces on every pass. Not
+	// m_mutex, which the graphics thread can want: this one is only ever held to copy
+	// or swap the report. Never held together with it.
 	mutable std::mutex m_report_mutex;
 	// For every use of m_ndi_find. Not m_mutex, which the UI, source creation and
 	// the graphics thread take: they are not to wait for discovery. Never held
