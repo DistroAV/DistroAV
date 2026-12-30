@@ -168,9 +168,10 @@ QString avahiStatusLabelText(AvahiStatus status)
 	}
 }
 
-// Display helper for the per-adapter FW column: "N/A" when the adapter's
-// networkCategory is Unknown (no per-adapter firewall state could be
-// joined - see NdiAdapterInfo::firewallEnabled), otherwise Yes/No.
+// Display helper for per-adapter values that are not always determined: "N/A"
+// when they were not, otherwise Yes/No. The FW column is not when the adapter's
+// networkCategory is Unknown (see NdiAdapterInfo::firewallEnabled), nor are the
+// multicast columns when the test was not run (see multicastJoinTested()).
 QString yesNoOrNA(bool applicable, bool value)
 {
 	if (!applicable)
@@ -178,7 +179,7 @@ QString yesNoOrNA(bool applicable, bool value)
 	return value ? QObject::tr("Yes") : QObject::tr("No");
 }
 
-// Tri-state sort value for the column above: N/A must sort distinctly from
+// Tri-state sort value for the columns above: N/A must sort distinctly from
 // both Yes and No rather than colliding with either.
 int yesNoOrNASortValue(bool applicable, bool value)
 {
@@ -274,11 +275,11 @@ QVariant NdiAdapterTableModel::data(const QModelIndex &index, int role) const
 			return wantsSortValue ? QVariant(a.supportsMulticast)
 					      : QVariant(a.supportsMulticast ? tr("Yes") : tr("No"));
 		case ColJoin:
-			return wantsSortValue ? QVariant(a.multicastJoinOk)
-					      : QVariant(a.multicastJoinOk ? tr("Yes") : tr("No"));
+			return wantsSortValue ? QVariant(yesNoOrNASortValue(a.multicastJoinTested(), a.multicastJoinOk))
+					      : QVariant(yesNoOrNA(a.multicastJoinTested(), a.multicastJoinOk));
 		case ColRoundTrip:
-			return wantsSortValue ? QVariant(a.multicastRoundTripOk)
-					      : QVariant(a.multicastRoundTripOk ? tr("Yes") : tr("No"));
+			return wantsSortValue ? QVariant(yesNoOrNASortValue(a.multicastJoinOk, a.multicastRoundTripOk))
+					      : QVariant(yesNoOrNA(a.multicastJoinOk, a.multicastRoundTripOk));
 		case ColLooksVirtual:
 			return wantsSortValue ? QVariant(a.looksVirtual)
 					      : QVariant(a.looksVirtual ? tr("Yes") : tr("No"));
