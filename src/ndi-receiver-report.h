@@ -25,6 +25,7 @@
 #include <mutex>
 #include <string>
 #include <map>
+#include <memory>
 #include <limits>
 #include <Processing.NDI.Lib.h>
 
@@ -98,8 +99,8 @@ public:
 	explicit ReceiverInfo(obs_source_t *ndi_source);
 
 	// ChangeNotifier registration keyed by tag.
-	void registerChangeNotifier(ChangeNotifier *notifier, const std::string &key);
-	void unregisterChangeNotifier(ChangeNotifier *notifier, const std::string &key);
+	void registerChangeNotifier(const std::shared_ptr<ChangeNotifier> &notifier, const std::string &key);
+	void unregisterChangeNotifier(const std::shared_ptr<ChangeNotifier> &notifier, const std::string &key);
 
 	// Emit all registered notifiers.
 	void notify_change();
@@ -145,8 +146,8 @@ private:
 	obs_source_t *m_source = nullptr;
 	NDIlib_recv_instance_t m_receiver;
 
-	// Map of tag -> ChangeNotifier*
-	std::map<std::string, ChangeNotifier *> changeNotifiers;
+	// Map of tag -> ChangeNotifier
+	std::map<std::string, std::shared_ptr<ChangeNotifier>> changeNotifiers;
 	std::string ndi_name;
 
 	// AV drift tracking

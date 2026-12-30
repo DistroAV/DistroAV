@@ -34,9 +34,10 @@ typedef struct {
 	obs_source_t *obs_source;
 
 	// This is used to determine whether to update the NDI source list in the property dialog.
-	std::atomic<bool> update_properties;
+	// Shared with change_notifier, which can outlive the filter.
+	std::shared_ptr<std::atomic<bool>> update_properties;
 	SenderInfo *sender_info;
-	ChangeNotifier *change_notifier;
+	std::shared_ptr<ChangeNotifier> change_notifier;
 
 	// A count of how many property dialogs are currently open. This can be more than one when opening the dialog.
 	// But once the dialog is being interacted with, the count shoule be 1. The count is decremented when the dialog is closed.
@@ -254,7 +255,7 @@ void ndi_filter_render_video(void *data, gs_effect_t *)
 	auto f = (ndi_filter_t *)data;
 
 	if (f->properties_dialog_open && f->properties_dialog_open->load() > 0) {
-		if (f->update_properties.exchange(false)) {
+		if (f->update_properties->exchange(false)) {
 			auto settings = obs_source_get_settings(f->obs_source);
 			std::string status = network_monitor->getSenderStatus(f->sender_info);
 			obs_data_set_string(settings, FLT_PROP_STATUS, status.c_str());
@@ -360,10 +361,7 @@ void ndi_sender_destroy(ndi_filter_t *filter)
 
 	network_monitor->unregisterSender(filter->ndi_sender);
 
-	if (filter->change_notifier) {
-		delete filter->change_notifier;
-		filter->change_notifier = nullptr;
-	}
+	filter->change_notifier.reset();
 
 	pthread_mutex_lock(&filter->ndi_sender_audio_mutex);
 	ndiLib->send_destroy(filter->ndi_sender);
@@ -406,12 +404,6 @@ void ndi_sender_create(ndi_filter_t *filter, obs_data_t *settings)
 	// Replace any invalid filename characters in the original NDI name before saving it back to settings
 	replace_invalid_filename_chars(&ndi_name);
 	obs_data_set_string(settings, FLT_PROP_NAME, ndi_name.toUtf8().constData());
-
-	// Create a new ChangeNotifier for this filter and connect it to the filter's update_properties atomic flag.
-	filter->change_notifier = new ChangeNotifier([filter, ndi_name]() {
-		obs_log(LOG_DEBUG, "NDI Filter Output status changed '%s'", ndi_name.toUtf8().constData());
-		filter->update_properties.store(true);
-	});
 
 	// Check the original template for tokens before any replacements are made,
 	// so injected source/filter names cannot trigger unintended token expansion.
@@ -471,6 +463,13 @@ void ndi_sender_create(ndi_filter_t *filter, obs_data_t *settings)
 	if (filter->ndi_sender) {
 		filter->sender_info = network_monitor->registerSender(filter->ndi_sender);
 		filter->sender_info->set_ndi_name(send_desc.p_ndi_name);
+		// Create a new ChangeNotifier for this sender and connect it to the filter's update_properties flag.
+		// Not before ndi_sender_destroy() above, which lets go of the previous sender's.
+		filter->change_notifier =
+			ChangeNotifier::createShared([ndi_name_utf8, update_properties = filter->update_properties]() {
+				obs_log(LOG_DEBUG, "NDI Filter Output status changed '%s'", ndi_name_utf8.constData());
+				update_properties->store(true);
+			});
 		filter->sender_info->registerChangeNotifier(filter->change_notifier, "ndi-filter");
 		obs_log(LOG_INFO, "Dedicated NDI Output sender created: '%s'", send_desc.p_ndi_name);
 		obs_log(LOG_DEBUG, "'%s' ndi_sender_create: ndi output started", send_desc.p_ndi_name);
@@ -526,7 +525,7 @@ void *ndi_filter_create(obs_data_t *settings, obs_source_t *obs_source)
 
 	// Allocate the shared_ptr so property_dialog_destroyed can free the param safely
 	f->properties_dialog_open = std::make_shared<std::atomic<unsigned int>>(0u);
-	f->update_properties = true;
+	f->update_properties = std::make_shared<std::atomic<bool>>(true);
 
 	f->texrender = gs_texrender_create(TEXFORMAT, GS_ZS_NONE);
 
@@ -554,7 +553,7 @@ void *ndi_filter_create_audioonly(obs_data_t *settings, obs_source_t *obs_source
 
 	// Allocate the shared_ptr so property_dialog_destroyed can free the param safely
 	f->properties_dialog_open = std::make_shared<std::atomic<unsigned int>>(0u);
-	f->update_properties = true;
+	f->update_properties = std::make_shared<std::atomic<bool>>(true);
 
 	f->obs_source = obs_source;
 	pthread_mutex_init(&f->ndi_sender_audio_mutex, NULL);
@@ -590,6 +589,7 @@ void ndi_filter_destroy(void *data)
 		f->audio_conv_buffer = nullptr;
 	}
 
+	f->update_properties.reset();
 	bfree(f);
 
 	obs_log(LOG_INFO, "NDI Filter Destroyed: '%s'", name);
@@ -610,6 +610,7 @@ void ndi_filter_destroy_audioonly(void *data)
 		f->audio_conv_buffer = nullptr;
 	}
 
+	f->update_properties.reset();
 	bfree(f);
 
 	obs_log(LOG_INFO, "NDI Audio-Only Filter Destroyed: '%s'", name);

@@ -77,7 +77,7 @@ ReceiverInfo::ReceiverInfo(obs_source_t *ndi_source)
 }
 
 // ChangeNotifier registration
-void ReceiverInfo::registerChangeNotifier(ChangeNotifier *notifier, const std::string &key)
+void ReceiverInfo::registerChangeNotifier(const std::shared_ptr<ChangeNotifier> &notifier, const std::string &key)
 {
 	std::lock_guard<std::mutex> lock(m_mutex);
 	if (!notifier || key.empty())
@@ -85,7 +85,7 @@ void ReceiverInfo::registerChangeNotifier(ChangeNotifier *notifier, const std::s
 	changeNotifiers[key] = notifier;
 }
 
-void ReceiverInfo::unregisterChangeNotifier(ChangeNotifier *notifier, const std::string &key)
+void ReceiverInfo::unregisterChangeNotifier(const std::shared_ptr<ChangeNotifier> &notifier, const std::string &key)
 {
 	std::lock_guard<std::mutex> lock(m_mutex);
 	auto it = changeNotifiers.find(key);
@@ -99,14 +99,15 @@ void ReceiverInfo::unregisterChangeNotifier(ChangeNotifier *notifier, const std:
 void ReceiverInfo::notify_change()
 {
 	// Copy notifiers under lock, then emit outside lock.
-	std::vector<ChangeNotifier *> notifiers;
+	// Shared, as an owner can let go of its notifier before it is emitted here.
+	std::vector<std::shared_ptr<ChangeNotifier>> notifiers;
 	{
 		std::lock_guard<std::mutex> lock(m_mutex);
 		notifiers.reserve(changeNotifiers.size());
 		for (auto &p : changeNotifiers)
 			notifiers.push_back(p.second);
 	}
-	for (auto *n : notifiers) {
+	for (const auto &n : notifiers) {
 		if (n)
 			n->emitChanged();
 	}
