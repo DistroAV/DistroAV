@@ -51,6 +51,21 @@ std::string formatFixed2(double value)
 	return out.str();
 }
 
+// Format a 0.0-1.0 fraction as a percentage with 2 decimals, e.g. 0.0432 -> "4.32".
+// Rounding to an integer first keeps tiny negative values from showing as "-0.00".
+std::string formatPercent(double fraction)
+{
+	return formatFixed2(std::llround(fraction * 10000.0) / 100.0);
+}
+
+// "N/A" when the value was never determined, so that it cannot be taken for a "No".
+const char *yesNoOrNA(bool applicable, bool value)
+{
+	if (!applicable)
+		return "N/A";
+	return value ? "Yes" : "No";
+}
+
 std::string formatRounded(double value)
 {
 	return std::to_string(std::lround(value));
@@ -92,14 +107,14 @@ std::array<std::size_t, N> computeReceiverWidths(const std::array<ReceiverColumn
 			snapshot.format_description,
 			formatFixed2(snapshot.osFPS),
 			formatFixed2(snapshot.tsFPS),
-			formatFixed2(snapshot.deficit_fps),
+			formatPercent(snapshot.deficit_fps),
 			formatFixed2(snapshot.jitter_ratio),
-			formatFixed2(snapshot.budget_used_per_frame_capture),
-			formatFixed2(snapshot.max_capture_pct),
-			formatFixed2(snapshot.budget_used_per_frame_processing),
-			formatFixed2(snapshot.max_process_pct),
+			formatPercent(snapshot.budget_used_per_frame_capture),
+			formatPercent(snapshot.max_capture_pct),
+			formatPercent(snapshot.budget_used_per_frame_processing),
+			formatPercent(snapshot.max_process_pct),
 			formatRounded(snapshot.osSPS),
-			formatFixed2(snapshot.deficit_sps),
+			formatPercent(snapshot.deficit_sps),
 			format_av_drift_ms_per_hour(snapshot),
 		}};
 		for (std::size_t i = 0; i < N; ++i)
@@ -127,13 +142,13 @@ std::array<std::size_t, N> computeSenderWidths(const std::array<SenderColumnDef,
 			snapshot.discoverable ? "Yes" : "No",
 			formatFixed2(snapshot.osFPS),
 			formatFixed2(snapshot.tsFPS),
-			formatFixed2(snapshot.deficit_fps),
-			formatFixed2(snapshot.deficit_sps),
+			formatPercent(snapshot.deficit_fps),
+			formatPercent(snapshot.deficit_sps),
 			formatFixed2(snapshot.jitter_ratio),
-			formatFixed2(snapshot.budget_used_per_frame_blocking),
-			formatFixed2(snapshot.max_send_block_pct),
-			formatFixed2(snapshot.budget_used_per_frame_processing),
-			formatFixed2(snapshot.max_process_pct),
+			formatPercent(snapshot.budget_used_per_frame_blocking),
+			formatPercent(snapshot.max_send_block_pct),
+			formatPercent(snapshot.budget_used_per_frame_processing),
+			formatPercent(snapshot.max_process_pct),
 			std::to_string(snapshot.receiver_changes),
 			std::to_string(snapshot.discoverable_changes),
 		}};
@@ -370,9 +385,9 @@ std::string getFormattedReceiverReport(const NetworkMonitor::ReceiverInfoMap &m_
 		{"FPS Deficit %", "%"},
 		{"Jitter Ratio", "ratio"},
 		{"Capture %", "%"},
-		{"Max Capture %", "ratio"},
+		{"Max Capture %", "%"},
 		{"Process %", "%"},
-		{"Max Process %", "ratio"},
+		{"Max Process %", "%"},
 		{"SPS", "sps"},
 		{"SPS Deficit %", "%"},
 		{"Drift ms/hr", "ms/hr"},
@@ -412,14 +427,14 @@ std::string getFormattedReceiverReport(const NetworkMonitor::ReceiverInfoMap &m_
 			snapshot.format_description,
 			formatFixed2(snapshot.osFPS),
 			formatFixed2(snapshot.tsFPS),
-			formatFixed2(snapshot.deficit_fps),
+			formatPercent(snapshot.deficit_fps),
 			formatFixed2(snapshot.jitter_ratio),
-			formatFixed2(snapshot.budget_used_per_frame_capture),
-			formatFixed2(snapshot.max_capture_pct),
-			formatFixed2(snapshot.budget_used_per_frame_processing),
-			formatFixed2(snapshot.max_process_pct),
+			formatPercent(snapshot.budget_used_per_frame_capture),
+			formatPercent(snapshot.max_capture_pct),
+			formatPercent(snapshot.budget_used_per_frame_processing),
+			formatPercent(snapshot.max_process_pct),
 			formatRounded(snapshot.osSPS),
-			formatFixed2(snapshot.deficit_sps),
+			formatPercent(snapshot.deficit_sps),
 			format_av_drift_ms_per_hour(snapshot),
 		}};
 		appendReceiverRow(out, values, widths);
@@ -441,9 +456,9 @@ std::string getFormattedSenderReport(const NetworkMonitor::SenderInfoMap &m_send
 		{"SPS Deficit %", "%"},
 		{"Jitter Ratio", "ratio"},
 		{"Send Block %", "%"},
-		{"Max Send Block %", "ratio"},
+		{"Max Send Block %", "%"},
 		{"Processing %", "%"},
-		{"Max Processing %", "ratio"},
+		{"Max Processing %", "%"},
 		{"Recvr Changes", ""},
 		{"Disc Changes", ""},
 	}};
@@ -481,13 +496,13 @@ std::string getFormattedSenderReport(const NetworkMonitor::SenderInfoMap &m_send
 			snapshot.discoverable ? "Yes" : "No",
 			formatFixed2(snapshot.osFPS),
 			formatFixed2(snapshot.tsFPS),
-			formatFixed2(snapshot.deficit_fps),
-			formatFixed2(snapshot.deficit_sps),
+			formatPercent(snapshot.deficit_fps),
+			formatPercent(snapshot.deficit_sps),
 			formatFixed2(snapshot.jitter_ratio),
-			formatFixed2(snapshot.budget_used_per_frame_blocking),
-			formatFixed2(snapshot.max_send_block_pct),
-			formatFixed2(snapshot.budget_used_per_frame_processing),
-			formatFixed2(snapshot.max_process_pct),
+			formatPercent(snapshot.budget_used_per_frame_blocking),
+			formatPercent(snapshot.max_send_block_pct),
+			formatPercent(snapshot.budget_used_per_frame_processing),
+			formatPercent(snapshot.max_process_pct),
 			std::to_string(snapshot.receiver_changes),
 			std::to_string(snapshot.discoverable_changes),
 		}};
@@ -509,17 +524,19 @@ void dumpSenderReportToLog(const std::vector<std::pair<std::string, NDISenderSta
 			snapshot.discoverable ? "Yes" : "No");
 		obs_log(LOG_INFO, "%s '%s' FPS: %.2f fps", reportHeader, ndi_name.c_str(), snapshot.osFPS);
 		obs_log(LOG_INFO, "%s '%s' TS FPS: %.2f fps", reportHeader, ndi_name.c_str(), snapshot.tsFPS);
-		obs_log(LOG_INFO, "%s '%s' FPS Deficit %%: %.2f", reportHeader, ndi_name.c_str(), snapshot.deficit_fps);
-		obs_log(LOG_INFO, "%s '%s' SPS Deficit %%: %.2f", reportHeader, ndi_name.c_str(), snapshot.deficit_sps);
+		obs_log(LOG_INFO, "%s '%s' FPS Deficit %%: %s", reportHeader, ndi_name.c_str(),
+			formatPercent(snapshot.deficit_fps).c_str());
+		obs_log(LOG_INFO, "%s '%s' SPS Deficit %%: %s", reportHeader, ndi_name.c_str(),
+			formatPercent(snapshot.deficit_sps).c_str());
 		obs_log(LOG_INFO, "%s '%s' Jitter Ratio: %.2f", reportHeader, ndi_name.c_str(), snapshot.jitter_ratio);
-		obs_log(LOG_INFO, "%s '%s' Send Block %%: %.2f", reportHeader, ndi_name.c_str(),
-			snapshot.budget_used_per_frame_blocking);
-		obs_log(LOG_INFO, "%s '%s' Max Send Block %%: %.2f", reportHeader, ndi_name.c_str(),
-			snapshot.max_send_block_pct);
-		obs_log(LOG_INFO, "%s '%s' Processing %%: %.2f", reportHeader, ndi_name.c_str(),
-			snapshot.budget_used_per_frame_processing);
-		obs_log(LOG_INFO, "%s '%s' Max Processing %%: %.2f", reportHeader, ndi_name.c_str(),
-			snapshot.max_process_pct);
+		obs_log(LOG_INFO, "%s '%s' Send Block %%: %s", reportHeader, ndi_name.c_str(),
+			formatPercent(snapshot.budget_used_per_frame_blocking).c_str());
+		obs_log(LOG_INFO, "%s '%s' Max Send Block %%: %s", reportHeader, ndi_name.c_str(),
+			formatPercent(snapshot.max_send_block_pct).c_str());
+		obs_log(LOG_INFO, "%s '%s' Processing %%: %s", reportHeader, ndi_name.c_str(),
+			formatPercent(snapshot.budget_used_per_frame_processing).c_str());
+		obs_log(LOG_INFO, "%s '%s' Max Processing %%: %s", reportHeader, ndi_name.c_str(),
+			formatPercent(snapshot.max_process_pct).c_str());
 		obs_log(LOG_INFO, "%s '%s' Recvr Changes: %zu", reportHeader, ndi_name.c_str(),
 			snapshot.receiver_changes);
 		obs_log(LOG_INFO, "%s '%s' Disc Changes: %zu", reportHeader, ndi_name.c_str(),
@@ -532,7 +549,9 @@ void dumpAdapterReportToLog(const NdiNetworkReport &m_network_report)
 	const char reportHeader[] = "NDI Adapter Report";
 	obs_log(LOG_INFO, "%s ----------------------------------------", reportHeader);
 	obs_log(LOG_INFO, "%s mDNS bind OK: %s", reportHeader, m_network_report.mdnsSocketBindOk ? "Yes" : "No");
-	obs_log(LOG_INFO, "%s mDNS port not in use: %s", reportHeader, m_network_report.mdnsPortInUse ? "Yes" : "No");
+	obs_log(LOG_INFO, "%s mDNS port not in use: %s", reportHeader, !m_network_report.mdnsPortInUse ? "Yes" : "No");
+	obs_log(LOG_INFO, "%s Avahi Running: %s", reportHeader,
+		AvahiStatusToString(m_network_report.avahiStatus).c_str());
 
 	for (const auto &adapter : m_network_report.adapters) {
 		std::string adapterName = adapter.friendlyName.empty() ? adapter.description : adapter.friendlyName;
@@ -547,10 +566,16 @@ void dumpAdapterReportToLog(const NdiNetworkReport &m_network_report)
 		obs_log(LOG_INFO, "%s '%s' Up: %s", reportHeader, adapterName.c_str(), adapter.isUp ? "Yes" : "No");
 		obs_log(LOG_INFO, "%s '%s' Multi: %s", reportHeader, adapterName.c_str(),
 			adapter.supportsMulticast ? "Yes" : "No");
+		obs_log(LOG_INFO, "%s '%s' Multicast Join: %s", reportHeader, adapterName.c_str(),
+			yesNoOrNA(adapter.multicastJoinTested(), adapter.multicastJoinOk));
+		obs_log(LOG_INFO, "%s '%s' Multicast Round Trip: %s", reportHeader, adapterName.c_str(),
+			yesNoOrNA(adapter.multicastJoinOk, adapter.multicastRoundTripOk));
 		obs_log(LOG_INFO, "%s '%s' Virt: %s", reportHeader, adapterName.c_str(),
 			adapter.looksVirtual ? "Yes" : "No");
+		obs_log(LOG_INFO, "%s '%s' Network Category: %s", reportHeader, adapterName.c_str(),
+			NetworkCategoryToString(adapter.networkCategory).c_str());
 		obs_log(LOG_INFO, "%s '%s' Firewall Enabled: %s", reportHeader, adapterName.c_str(),
-			adapter.firewallEnabled ? "Yes" : "No");
+			yesNoOrNA(adapter.networkCategory != NdiNetworkCategory::Unknown, adapter.firewallEnabled));
 		obs_log(LOG_INFO, "%s '%s' mDNS Port Open: %s", reportHeader, adapterName.c_str(),
 			FirewallPortAccessToString(adapter.mdnsPortOpen).c_str());
 		obs_log(LOG_INFO, "%s '%s' NDI Ports Open: %s", reportHeader, adapterName.c_str(),
@@ -585,18 +610,20 @@ void dumpReceiverReportToLog(const std::vector<std::pair<std::string, NDIReceive
 			snapshot.format_description.c_str());
 		obs_log(LOG_INFO, "%s '%s' FPS: %.2f fps", reportHeader, ndi_name.c_str(), snapshot.osFPS);
 		obs_log(LOG_INFO, "%s '%s' TS FPS: %.2f fps", reportHeader, ndi_name.c_str(), snapshot.tsFPS);
-		obs_log(LOG_INFO, "%s '%s' FPS Deficit %%: %.2f", reportHeader, ndi_name.c_str(), snapshot.deficit_fps);
+		obs_log(LOG_INFO, "%s '%s' FPS Deficit %%: %s", reportHeader, ndi_name.c_str(),
+			formatPercent(snapshot.deficit_fps).c_str());
 		obs_log(LOG_INFO, "%s '%s' Jitter Ratio: %.2f", reportHeader, ndi_name.c_str(), snapshot.jitter_ratio);
-		obs_log(LOG_INFO, "%s '%s' Capture %%: %.2f", reportHeader, ndi_name.c_str(),
-			snapshot.budget_used_per_frame_capture);
-		obs_log(LOG_INFO, "%s '%s' Max Capture %%: %.2f", reportHeader, ndi_name.c_str(),
-			snapshot.max_capture_pct);
-		obs_log(LOG_INFO, "%s '%s' Process %%: %.2f", reportHeader, ndi_name.c_str(),
-			snapshot.budget_used_per_frame_processing);
-		obs_log(LOG_INFO, "%s '%s' Max Process %%: %.2f", reportHeader, ndi_name.c_str(),
-			snapshot.max_process_pct);
+		obs_log(LOG_INFO, "%s '%s' Capture %%: %s", reportHeader, ndi_name.c_str(),
+			formatPercent(snapshot.budget_used_per_frame_capture).c_str());
+		obs_log(LOG_INFO, "%s '%s' Max Capture %%: %s", reportHeader, ndi_name.c_str(),
+			formatPercent(snapshot.max_capture_pct).c_str());
+		obs_log(LOG_INFO, "%s '%s' Process %%: %s", reportHeader, ndi_name.c_str(),
+			formatPercent(snapshot.budget_used_per_frame_processing).c_str());
+		obs_log(LOG_INFO, "%s '%s' Max Process %%: %s", reportHeader, ndi_name.c_str(),
+			formatPercent(snapshot.max_process_pct).c_str());
 		obs_log(LOG_INFO, "%s '%s' SPS: %ld", reportHeader, ndi_name.c_str(), std::lround(snapshot.osSPS));
-		obs_log(LOG_INFO, "%s '%s' SPS Deficit %%: %.2f", reportHeader, ndi_name.c_str(), snapshot.deficit_sps);
+		obs_log(LOG_INFO, "%s '%s' SPS Deficit %%: %s", reportHeader, ndi_name.c_str(),
+			formatPercent(snapshot.deficit_sps).c_str());
 		obs_log(LOG_INFO, "%s '%s' Drift ms/hr: %s", reportHeader, ndi_name.c_str(),
 			format_av_drift_ms_per_hour(snapshot).c_str());
 	}
@@ -704,7 +731,7 @@ void NetworkMonitor::monitorLoop()
 		if (!m_running.load())
 			break;
 
-		updateNetworkReport(); // modifies m_network_report.adapters
+		updateNetworkReport(); // replaces m_network_report
 		if (!m_running.load())
 			break;
 
@@ -831,52 +858,25 @@ void NetworkMonitor::updateNetworkReport()
 {
 	NdiNetworkReport new_report = DiagnoseNdiNetwork();
 
-	// Worked out on a copy, as the diagnosis and UpdateNicbps() ask the system about
-	// every adapter: the graphics thread can want the lock. Only this thread changes
-	// the adapters, so the copy is still current when it is put back.
-	std::vector<NdiAdapterInfo> adapters = getAllAdapterInfo();
+	// Everything is taken from the new report, except what the bandwidth is worked out
+	// from: the counters of the last pass. They belong to the adapter, so it does not
+	// matter which of its addresses they are found under. No lock is needed to read the
+	// old report, as only this thread changes it.
 	for (auto &adapter : new_report.adapters) {
-		// Find the corresponding adapter in the existing report
-		auto it = std::find_if(adapters.begin(), adapters.end(),
+		auto it = std::find_if(m_network_report.adapters.begin(), m_network_report.adapters.end(),
 				       [&adapter](const NdiAdapterInfo &existing_adapter) {
 					       return existing_adapter.luid.Value == adapter.luid.Value;
 				       });
-		if (it != adapters.end()) {
-			// Update the existing adapter's information with the new data
-			it->inBps = adapter.inBps;
-			it->outBps = adapter.outBps;
-			it->isUp = adapter.isUp;
-			it->supportsMulticast = adapter.supportsMulticast;
-			it->looksVirtual = adapter.looksVirtual;
-			it->ifType = adapter.ifType;
-			it->ndiCandidate = adapter.ndiCandidate;
-			it->networkCategory = adapter.networkCategory;
-			it->multicastJoinOk = adapter.multicastJoinOk;
-			it->multicastRoundTripOk = adapter.multicastRoundTripOk;
-			it->firewallEnabled = adapter.firewallEnabled;
-			it->mdnsPortOpen = adapter.mdnsPortOpen;
-			it->ndiPortsOpen = adapter.ndiPortsOpen;
-			it->filePrinterSharing = adapter.filePrinterSharing;
-		} else {
-			// If the adapter is new, add it to the existing report
-			adapters.push_back(adapter);
+		if (it != m_network_report.adapters.end()) {
+			adapter.lastSample = it->lastSample;
+			adapter.receiveSpeed = it->receiveSpeed;
+			adapter.transmitSpeed = it->transmitSpeed;
 		}
 	}
-	// remove any adapters that are no longer present in the new report
-	adapters.erase(std::remove_if(adapters.begin(), adapters.end(),
-				      [&new_report](const NdiAdapterInfo &existing_adapter) {
-					      return std::none_of(new_report.adapters.begin(),
-								  new_report.adapters.end(),
-								  [&existing_adapter](const NdiAdapterInfo &adapter) {
-									  return existing_adapter.luid.Value ==
-										 adapter.luid.Value;
-								  });
-				      }),
-		       adapters.end());
-	UpdateNicbps(adapters);
+	UpdateNicbps(new_report.adapters);
 
-	std::lock_guard<std::mutex> lock(m_mutex);
-	m_network_report.adapters.swap(adapters);
+	std::lock_guard<std::mutex> lock(m_report_mutex);
+	std::swap(m_network_report, new_report);
 }
 
 bool NetworkMonitor::waitForNDISources()
@@ -1012,23 +1012,26 @@ std::string NetworkMonitor::getFormatDescription(int xres, int yres, int frame_r
 
 void NetworkMonitor::dumpNetworkReportToLog() const
 {
-	// Everything is copied under the lock: senders and receivers come and go on other
-	// threads, and the monitor thread rewrites their statistics while holding it. It
-	// is written without the lock, which the graphics thread can want.
+	// For programs that read the dump back from the log. Increase it when a line is
+	// renamed or removed, or its value changes meaning; not when one is added.
+	constexpr int kReportFormat = 1;
+	obs_log(LOG_INFO, "NDI Network Monitor Report format: %d", kReportFormat);
+
+	// These are copied under the lock: senders and receivers come and go on other
+	// threads, and the monitor thread rewrites their statistics while holding it. They
+	// are written without the lock, which the graphics thread can want.
 	std::vector<std::pair<std::string, NDISenderStats>> senders;
 	std::vector<std::pair<std::string, NDIReceiverStats>> receivers;
-	NdiNetworkReport network_report;
 	{
 		std::lock_guard<std::mutex> lock(m_mutex);
 		for (const auto &pair : m_senders)
 			senders.emplace_back(pair.second->get_ndi_name(), pair.second->getReportSnapshot());
 		for (const auto &pair : m_receivers)
 			receivers.emplace_back(pair.second->get_ndi_name(), pair.second->getReportSnapshot());
-		network_report = m_network_report;
 	}
 	dumpSenderReportToLog(senders);
 	dumpReceiverReportToLog(receivers);
-	dumpAdapterReportToLog(network_report);
+	dumpAdapterReportToLog(getNetworkReport());
 }
 
 void set_network_monitor_enabled(bool enabled)

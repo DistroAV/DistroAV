@@ -84,6 +84,11 @@ the same as the dialog's "Dump to OBS Log", without the confirmation.
 - The figures are those of the monitor's last pass (one about every second), so
   they are empty just after switching on.
 - The NDI Config Report may be written just after the answer.
+- The first line is `NDI Network Monitor Report format: 1`, for programs that read the
+  report back from the log. The number goes up when a line is renamed or removed, or its
+  value changes meaning, not when one is added.
+- Values labelled `%` are percentages with two decimals: `4.32` is 4.32 %.
+- `N/A` is a value that was not determined, such as a multicast test that was not run.
 
 ### Errors
 
