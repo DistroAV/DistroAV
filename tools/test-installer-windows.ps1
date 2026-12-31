@@ -100,6 +100,10 @@ $src = Get-Content -LiteralPath $Template -Raw
 Assert-That ($src -match 'if not WizardSilent and \(CurPageID = wpReady\)') 'interactive download is excluded from silent installs'
 Assert-That ($src -match '(?s)function ShouldRunNDIInstaller.*?Result := [^\r\n]*NDIRuntimeDownloaded') 'execution requires a completed download'
 Assert-That ($src -match 'NDI_RUNTIME_DIR_V6') 'checks NDI_RUNTIME_DIR_V6'
+$header = Get-Content -LiteralPath (Join-Path $PSScriptRoot '..\src\plugin-main.h') -Raw
+$pluginMin = [regex]::Match($header, '#define PLUGIN_MIN_NDI_VERSION "([^"]+)"').Groups[1].Value
+$installerMin = [regex]::Match($src, "const NDIRuntimeMinVersion = '([^']+)'").Groups[1].Value
+Assert-That ($pluginMin -and $pluginMin -eq $installerMin) "minimum NDI version matches the plugin ($installerMin / $pluginMin)"
 Assert-That ($src -match 'CreateDownloadPage') 'uses built-in CreateDownloadPage'
 Assert-That ($src -match 'INSTALLNDI') 'silent runtime install is opt-in'
 
@@ -133,7 +137,7 @@ if ($Installer) {
   Write-Host "`n== Clean install without NDI opt-in =="
   $first = Invoke-Installer 'clean' @()
   Assert-That ($first.ExitCode -eq 0) "clean installer exit code 0 (got $($first.ExitCode))"
-  Assert-That ($first.Log -match 'silent install not requested or already installed') 'NDI skip logged'
+  Assert-That ($first.Log -match 'silent install not requested or supported version already installed') 'NDI skip logged'
   Assert-That ($first.Log -notmatch 'NDIRuntimeInstaller\.exe|silent install requested, downloading') 'no runtime download or execution logged'
   Assert-That (-not (Test-NdiRuntimeInstalled)) 'NDI Runtime remains absent'
   Assert-That (Test-Path (Join-Path $InstallDir 'distroav.dll')) 'plugin binary installed'
@@ -163,7 +167,7 @@ if ($Installer) {
     if ($upgrade.ExitCode -eq 0 -and (Test-NdiRuntimeInstalled)) {
       $again = Invoke-Installer 'runtime-present' @('/INSTALLNDI=1')
       Assert-That ($again.ExitCode -eq 0) 'repeat installer exit code 0'
-      Assert-That ($again.Log -match 'silent install not requested or already installed') 'existing runtime skipped'
+      Assert-That ($again.Log -match 'silent install not requested or supported version already installed') 'existing runtime skipped'
       Assert-That ($again.Log -notmatch 'NDIRuntimeInstaller\.exe|silent install requested, downloading') 'existing runtime not downloaded or executed again'
     }
   }

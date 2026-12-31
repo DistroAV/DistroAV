@@ -40,7 +40,7 @@ Name: "english"; MessagesFile: "compiler:Default.isl"
 [Tasks]
 Name: RemoveOBSNDI; Description: "Remove OBS-NDI plugin"; GroupDescription: "Clean-up";
 Name: AddFirewallEntry; Description: "Allow OBS/DistroAV in Windows Firewall (requires admin privileges)"; GroupDescription: "Post-Install Actions";
-Name: installndi; Description: "Download and install the required NDI 6 Runtime (Recommended)"; GroupDescription: "Dependencies:"; Check: not IsNDIRuntimeInstalled
+Name: installndi; Description: "Download and install or update the required NDI 6 Runtime (Recommended)"; GroupDescription: "Dependencies:"; Check: not IsNDIRuntimeSupported
 
 [Files]
 Source: "..\release\Package\{#MyProjectName}\*"; DestDir: "{app}"; Flags: recursesubdirs createallsubdirs ignoreversion
@@ -275,6 +275,10 @@ end;
 
 // NDI 6 Runtime detection
 const NDIRuntimeDll = 'Processing.NDI.Lib.x64.dll';
+// Keep in sync with PLUGIN_MIN_NDI_VERSION in src/plugin-main.h (checked by tools/test-installer-windows.ps1)
+const NDIRuntimeMinVersion = '6.3.0';
+// Not 0, so that a PowerShell that exits without running the check is not taken for a valid signature.
+const NDISignatureValidExitCode = 42;
 const NDIRuntimeUrl = 'https://distroav.org/ndi/redist-windows';
 const NDIRuntimeChecksumUrl = 'https://distroav.org/api/ndi-runtime/windows/sha256';
 
@@ -282,31 +286,42 @@ var
   DownloadPage: TDownloadWizardPage;
   NDIRuntimeDownloaded: Boolean;
 
-function IsNDIRuntimeInstalled: Boolean;
+// True if Dir contains an NDI Runtime that meets the minimum version required by the plugin.
+function IsSupportedNDIRuntimeDir(Dir: String): Boolean;
+var
+  DllPath: String;
+  Version, MinVersion: Int64;
+begin
+  Result := False;
+  if Dir = '' then
+    Exit;
+  DllPath := AddBackslash(Dir) + NDIRuntimeDll;
+  if not FileExists(DllPath) then
+    Exit;
+  if GetPackedVersion(DllPath, Version) and StrToVersion(NDIRuntimeMinVersion, MinVersion) then
+    Result := ComparePackedVersion(Version, MinVersion) >= 0;
+  if not Result then
+    Log('NDI Runtime: older than ' + NDIRuntimeMinVersion + ' or unknown version: ' + DllPath);
+end;
+
+// The plugin only looks in NDI_RUNTIME_DIR_V6 on Windows, so a DLL found anywhere else does not count.
+// The registry is read first: this process may have started before the runtime was installed.
+function IsNDIRuntimeSupported: Boolean;
 var
   RuntimeDir: String;
 begin
   Result := False;
   if RegQueryStringValue(HKLM, 'SYSTEM\CurrentControlSet\Control\Session Manager\Environment', 'NDI_RUNTIME_DIR_V6', RuntimeDir) then
-    if FileExists(AddBackslash(ExpandConstant(RuntimeDir)) + NDIRuntimeDll) then
-      Result := True;
+    Result := IsSupportedNDIRuntimeDir(RuntimeDir);
   if not Result then
-    begin
-      RuntimeDir := GetEnv('NDI_RUNTIME_DIR_V6');
-      if (RuntimeDir <> '') and FileExists(AddBackslash(RuntimeDir) + NDIRuntimeDll) then
-        Result := True;
-    end;
-  // Fallback: default install path (64-bit Program Files as well, since this installer may run as 32-bit)
-  if not Result then
-    Result := FileExists(ExpandConstant('{commonpf}\NDI\NDI 6 Runtime\v6\' + NDIRuntimeDll))
-      or FileExists(ExpandConstant('{commonpf64}\NDI\NDI 6 Runtime\v6\' + NDIRuntimeDll));
+    Result := IsSupportedNDIRuntimeDir(GetEnv('NDI_RUNTIME_DIR_V6'));
 end;
 
 // Silent installs only get the NDI Runtime with /INSTALLNDI=1; interactive installs follow the installndi task.
 function WantsNDIRuntime: Boolean;
 begin
   if WizardSilent then
-    Result := (ExpandConstant('{param:INSTALLNDI|0}') = '1') and not IsNDIRuntimeInstalled
+    Result := (ExpandConstant('{param:INSTALLNDI|0}') = '1') and not IsNDIRuntimeSupported
   else
     Result := WizardIsTaskSelected('installndi');
 end;
@@ -330,7 +345,7 @@ begin
     RaiseException('Could not read the NDI Runtime checksum.');
   Result := Content;
   for I := 1 to Length(Result) do
-    if not (Result[I] in ['0'..'9', 'a'..'f', 'A'..'F']) then
+    if Pos(Result[I], '0123456789abcdefABCDEF') = 0 then
       RaiseException('NDI Runtime checksum is not hexadecimal.');
 end;
 
@@ -346,12 +361,12 @@ begin
     'Import-Module -Name (Join-Path $PSHOME ''Modules\Microsoft.PowerShell.Security\Microsoft.PowerShell.Security.psd1''); ' +
     '$sig = Microsoft.PowerShell.Security\Get-AuthenticodeSignature -LiteralPath ''' + FileName + '''; ' +
     'if ($sig.Status -ne ''Valid'' -or $null -eq $sig.SignerCertificate -or ' +
-    '$sig.SignerCertificate.GetNameInfo([System.Security.Cryptography.X509Certificates.X509NameType]::SimpleName, $false) -cne ''Vizrt AG'') { exit 1 }"';
+    '$sig.SignerCertificate.GetNameInfo([System.Security.Cryptography.X509Certificates.X509NameType]::SimpleName, $false) -cne ''Vizrt AG'') { exit 1 }; exit ' + IntToStr(NDISignatureValidExitCode) + '"';
   Result := Exec(ExpandConstant('{sys}\WindowsPowerShell\v1.0\powershell.exe'),
     Command, '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
   if not Result then
     Log('NDI Runtime: could not start signature verification: ' + SysErrorMessage(ResultCode))
-  else if ResultCode <> 0 then
+  else if ResultCode <> NDISignatureValidExitCode then
     begin
       Log('NDI Runtime: signature verification failed, exit code ' + IntToStr(ResultCode));
       Result := False;
@@ -382,7 +397,7 @@ begin
           end;
         end
       else
-        Log('NDI Runtime: silent install not requested or already installed, skipping.');
+        Log('NDI Runtime: silent install not requested or supported version already installed, skipping.');
     end;
 end;
 

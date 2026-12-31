@@ -79,6 +79,13 @@ interactive setup, a cross-version upgrade, or plugin operation in OBS. GitHub
 requires the workflow to exist on the default branch before it can be dispatched;
 select the branch to test when running it.
 
+The Windows installer offers the NDI Runtime when `NDI_RUNTIME_DIR_V6` (the only
+place the plugin looks on Windows) has no runtime, or one older than
+`NDIRuntimeMinVersion`. Keep that constant in
+`cmake/windows/resources/installer-Windows.iss.in` equal to
+`PLUGIN_MIN_NDI_VERSION` in `src/plugin-main.h`. Silent installs skip the runtime
+unless `/INSTALLNDI=1` is passed, which accepts the NDI license.
+
 The Windows installer downloads the NDI Runtime checksum from
 `https://distroav.org/api/ndi-runtime/windows/sha256` and requires both a matching
 SHA-256 and a valid Windows Authenticode signature from `Vizrt AG` before
