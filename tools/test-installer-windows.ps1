@@ -148,7 +148,8 @@ if ($Installer) {
 
   Write-Host "`n== Upgrade over the existing installation =="
   $upgradeArgs = @()
-  if ($AllowNdiInstall -or $ExpectNdiDownloadFailure) { $upgradeArgs += '/INSTALLNDI=1' }
+  if ($AllowNdiInstall -or $ExpectNdiDownloadFailure) { $upgradeArgs += '/INSTALLNDI' }
+  else { $upgradeArgs += @('/INSTALLNDI', '/SKIPINSTALLNDI') } # skip must win
   $upgrade = Invoke-Installer 'upgrade' $upgradeArgs
   Assert-That ($upgrade.ExitCode -eq 0) "upgrade installer exit code 0 (got $($upgrade.ExitCode))"
   Assert-That (Test-Path (Join-Path $InstallDir 'distroav.dll')) 'plugin binary remains installed'
@@ -165,7 +166,7 @@ if ($Installer) {
     Assert-That ($upgrade.Log -match '(?s)Filename: [^\r\n]*\\NDIRuntimeInstaller\.exe.*?Process exit code: 0') 'runtime installer executed successfully'
     Assert-That (Test-NdiRuntimeInstalled) 'NDI Runtime installed'
     if ($upgrade.ExitCode -eq 0 -and (Test-NdiRuntimeInstalled)) {
-      $again = Invoke-Installer 'runtime-present' @('/INSTALLNDI=1')
+      $again = Invoke-Installer 'runtime-present' @('/INSTALLNDI')
       Assert-That ($again.ExitCode -eq 0) 'repeat installer exit code 0'
       Assert-That ($again.Log -match 'silent install not requested or supported version already installed') 'existing runtime skipped'
       Assert-That ($again.Log -notmatch 'NDIRuntimeInstaller\.exe|silent install requested, downloading') 'existing runtime not downloaded or executed again'

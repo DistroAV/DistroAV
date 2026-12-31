@@ -84,7 +84,9 @@ place the plugin looks on Windows) has no runtime, or one older than
 `NDIRuntimeMinVersion`. Keep that constant in
 `cmake/windows/resources/installer-Windows.iss.in` equal to
 `PLUGIN_MIN_NDI_VERSION` in `src/plugin-main.h`. Silent installs skip the runtime
-unless `/INSTALLNDI=1` is passed, which accepts the NDI license.
+unless `/INSTALLNDI` is passed, which accepts the NDI license. `/SKIPINSTALLNDI`
+states the default explicitly, wins if both are passed, and also hides the option
+in the interactive wizard.
 
 The Windows installer downloads the NDI Runtime checksum from
 `https://distroav.org/api/ndi-runtime/windows/sha256` and requires both a matching

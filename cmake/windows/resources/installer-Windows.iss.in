@@ -40,7 +40,7 @@ Name: "english"; MessagesFile: "compiler:Default.isl"
 [Tasks]
 Name: RemoveOBSNDI; Description: "Remove OBS-NDI plugin"; GroupDescription: "Clean-up";
 Name: AddFirewallEntry; Description: "Allow OBS/DistroAV in Windows Firewall (requires admin privileges)"; GroupDescription: "Post-Install Actions";
-Name: installndi; Description: "Download and install or update the required NDI 6 Runtime (Recommended)"; GroupDescription: "Dependencies:"; Check: not IsNDIRuntimeSupported
+Name: installndi; Description: "Download and install or update the required NDI 6 Runtime (Recommended)"; GroupDescription: "Dependencies:"; Check: ShouldOfferNDIRuntime
 
 [Files]
 Source: "..\release\Package\{#MyProjectName}\*"; DestDir: "{app}"; Flags: recursesubdirs createallsubdirs ignoreversion
@@ -55,7 +55,7 @@ Name: "{group}\Debug {#MyAppName} (OBS verbose log)"; Filename: "{code:GetOBSDir
 [Run]
 ; Interactive by default: the user must see and accept the NDI Runtime EULA. {tmp} is removed automatically on exit.
 Filename: "{tmp}\NDIRuntimeInstaller.exe"; StatusMsg: "Installing NDI 6 Runtime..."; Flags: waituntilterminated; Check: ShouldRunNDIInstaller(False)
-; Silent mode, only when explicitly requested with /INSTALLNDI=1 (the caller accepts the NDI EULA).
+; Silent mode, only when explicitly requested with /INSTALLNDI (the caller accepts the NDI EULA).
 Filename: "{tmp}\NDIRuntimeInstaller.exe"; Parameters: "/VERYSILENT /NORESTART /SUPPRESSMSGBOXES"; Flags: waituntilterminated; Check: ShouldRunNDIInstaller(True)
 
 [Code]
@@ -317,11 +317,28 @@ begin
     Result := IsSupportedNDIRuntimeDir(GetEnv('NDI_RUNTIME_DIR_V6'));
 end;
 
-// Silent installs only get the NDI Runtime with /INSTALLNDI=1; interactive installs follow the installndi task.
+// True if Name was passed as a plain switch, e.g. /INSTALLNDI (case-insensitive).
+function HasSwitch(Name: String): Boolean;
+var
+  I: Integer;
+begin
+  Result := False;
+  for I := 1 to ParamCount do
+    if CompareText(ParamStr(I), Name) = 0 then
+      Result := True;
+end;
+
+function ShouldOfferNDIRuntime: Boolean;
+begin
+  Result := not HasSwitch('/SKIPINSTALLNDI') and not IsNDIRuntimeSupported;
+end;
+
+// Silent installs skip the NDI Runtime (same as /SKIPINSTALLNDI) unless /INSTALLNDI is passed.
+// /SKIPINSTALLNDI wins if both are passed. Interactive installs follow the installndi task.
 function WantsNDIRuntime: Boolean;
 begin
   if WizardSilent then
-    Result := (ExpandConstant('{param:INSTALLNDI|0}') = '1') and not IsNDIRuntimeSupported
+    Result := HasSwitch('/INSTALLNDI') and ShouldOfferNDIRuntime
   else
     Result := WizardIsTaskSelected('installndi');
 end;
