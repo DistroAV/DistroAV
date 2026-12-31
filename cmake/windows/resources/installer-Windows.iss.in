@@ -40,7 +40,7 @@ Name: "english"; MessagesFile: "compiler:Default.isl"
 [Tasks]
 Name: RemoveOBSNDI; Description: "Remove OBS-NDI plugin"; GroupDescription: "Clean-up";
 Name: AddFirewallEntry; Description: "Allow OBS/DistroAV in Windows Firewall (requires admin privileges)"; GroupDescription: "Post-Install Actions";
-Name: installndi; Description: "Download and install or update the required NDI 6 Runtime (Recommended)"; GroupDescription: "Dependencies:"; Check: ShouldOfferNDIRuntime
+Name: installndi; Description: "Download and install the latest NDI 6 Runtime (required by DistroAV)"; GroupDescription: "Dependencies:"; Check: not HasSwitch('/SKIPINSTALLNDI')
 
 [Files]
 Source: "..\release\Package\{#MyProjectName}\*"; DestDir: "{app}"; Flags: recursesubdirs createallsubdirs ignoreversion
@@ -273,49 +273,17 @@ begin
   end;
 end;
 
-// NDI 6 Runtime detection
-const NDIRuntimeDll = 'Processing.NDI.Lib.x64.dll';
-// Keep in sync with PLUGIN_MIN_NDI_VERSION in src/plugin-main.h (checked by tools/test-installer-windows.ps1)
-const NDIRuntimeMinVersion = '6.3.0';
+// NDI 6 Runtime installation: downloads and runs the latest version, unless it is already installed.
 // Not 0, so that a PowerShell that exits without running the check is not taken for a valid signature.
 const NDISignatureValidExitCode = 42;
+// Only use distroav.org URLs in this installer, never third-party ones (checked by tools/test-installer-windows.ps1).
 const NDIRuntimeUrl = 'https://distroav.org/ndi/redist-windows';
+const NDIRuntimeVersionUrl = 'https://distroav.org/api/ndi-runtime/windows/version';
 const NDIRuntimeChecksumUrl = 'https://distroav.org/api/ndi-runtime/windows/sha256';
 
 var
   DownloadPage: TDownloadWizardPage;
   NDIRuntimeDownloaded: Boolean;
-
-// True if Dir contains an NDI Runtime that meets the minimum version required by the plugin.
-function IsSupportedNDIRuntimeDir(Dir: String): Boolean;
-var
-  DllPath: String;
-  Version, MinVersion: Int64;
-begin
-  Result := False;
-  if Dir = '' then
-    Exit;
-  DllPath := AddBackslash(Dir) + NDIRuntimeDll;
-  if not FileExists(DllPath) then
-    Exit;
-  if GetPackedVersion(DllPath, Version) and StrToVersion(NDIRuntimeMinVersion, MinVersion) then
-    Result := ComparePackedVersion(Version, MinVersion) >= 0;
-  if not Result then
-    Log('NDI Runtime: older than ' + NDIRuntimeMinVersion + ' or unknown version: ' + DllPath);
-end;
-
-// The plugin only looks in NDI_RUNTIME_DIR_V6 on Windows, so a DLL found anywhere else does not count.
-// The registry is read first: this process may have started before the runtime was installed.
-function IsNDIRuntimeSupported: Boolean;
-var
-  RuntimeDir: String;
-begin
-  Result := False;
-  if RegQueryStringValue(HKLM, 'SYSTEM\CurrentControlSet\Control\Session Manager\Environment', 'NDI_RUNTIME_DIR_V6', RuntimeDir) then
-    Result := IsSupportedNDIRuntimeDir(RuntimeDir);
-  if not Result then
-    Result := IsSupportedNDIRuntimeDir(GetEnv('NDI_RUNTIME_DIR_V6'));
-end;
 
 // True if Name was passed as a plain switch, e.g. /INSTALLNDI (case-insensitive).
 function HasSwitch(Name: String): Boolean;
@@ -328,19 +296,46 @@ begin
       Result := True;
 end;
 
-function ShouldOfferNDIRuntime: Boolean;
-begin
-  Result := not HasSwitch('/SKIPINSTALLNDI') and not IsNDIRuntimeSupported;
-end;
-
 // Silent installs skip the NDI Runtime (same as /SKIPINSTALLNDI) unless /INSTALLNDI is passed.
 // /SKIPINSTALLNDI wins if both are passed. Interactive installs follow the installndi task.
 function WantsNDIRuntime: Boolean;
 begin
   if WizardSilent then
-    Result := HasSwitch('/INSTALLNDI') and ShouldOfferNDIRuntime
+    Result := HasSwitch('/INSTALLNDI') and not HasSwitch('/SKIPINSTALLNDI')
   else
     Result := WizardIsTaskSelected('installndi');
+end;
+
+// Raises an exception on failure.
+function GetLatestNDIRuntimeVersion: Int64;
+var
+  Version: AnsiString;
+begin
+  DownloadTemporaryFile(NDIRuntimeVersionUrl, 'NDIRuntime.version', '', nil);
+  // StrToVersion accepts an empty string as version 0
+  if not LoadStringFromFile(ExpandConstant('{tmp}\NDIRuntime.version'), Version) or (Version = '') or not StrToVersion(Version, Result) then
+    RaiseException('Invalid latest version.');
+end;
+
+// Only NDI_RUNTIME_DIR_V6 counts: it is the only place the plugin looks on Windows.
+// Returns False, so that the runtime gets downloaded, if either version is unknown.
+function IsNDIRuntimeLatest: Boolean;
+var
+  RuntimeDir: String;
+  Installed: Int64;
+begin
+  Result := False;
+  if not RegQueryStringValue(HKLM, 'SYSTEM\CurrentControlSet\Control\Session Manager\Environment', 'NDI_RUNTIME_DIR_V6', RuntimeDir) then
+    Exit;
+  if not GetPackedVersion(AddBackslash(RuntimeDir) + 'Processing.NDI.Lib.x64.dll', Installed) then
+    Exit;
+  try
+    Result := ComparePackedVersion(Installed, GetLatestNDIRuntimeVersion) >= 0;
+    if Result then
+      Log('NDI Runtime: already latest (' + VersionToStr(Installed) + '), skipping.');
+  except
+    Log('NDI Runtime: latest version check failed: ' + GetExceptionMessage);
+  end;
 end;
 
 function ShouldRunNDIInstaller(Silent: Boolean): Boolean;
@@ -398,7 +393,9 @@ begin
   Result := '';
   if WizardSilent then
     begin
-      if WantsNDIRuntime then
+      if not WantsNDIRuntime then
+        Log('NDI Runtime: silent install not requested, skipping.')
+      else if not IsNDIRuntimeLatest then
         begin
           Log('NDI Runtime: silent install requested, downloading.');
           NDIRuntimeDownloaded := False;
@@ -412,9 +409,7 @@ begin
             Log('NDI Runtime download failed: ' + GetExceptionMessage);
             DeleteFile(ExpandConstant('{tmp}\NDIRuntimeInstaller.exe'));
           end;
-        end
-      else
-        Log('NDI Runtime: silent install not requested or supported version already installed, skipping.');
+        end;
     end;
 end;
 
@@ -429,6 +424,8 @@ begin
   if not WizardSilent and (CurPageID = wpReady) and WizardIsTaskSelected('installndi') then
     begin
       NDIRuntimeDownloaded := False;
+      if IsNDIRuntimeLatest then
+        Exit;
       DownloadPage.Clear;
       DownloadPage.Show;
       try
@@ -446,7 +443,7 @@ begin
             begin
               Log('NDI Runtime download failed: ' + GetExceptionMessage);
               DeleteFile(ExpandConstant('{tmp}\NDIRuntimeInstaller.exe'));
-              SuppressibleMsgBox('The NDI Runtime download or signature verification failed. DistroAV will still be installed, but you must install the NDI Runtime manually from ' + NDIRuntimeUrl + ' (or https://ndi.video).', mbError, MB_OK, IDOK);
+              SuppressibleMsgBox('The NDI Runtime download or signature verification failed. DistroAV will still be installed, but you must install the NDI Runtime manually from ' + NDIRuntimeUrl + '.', mbError, MB_OK, IDOK);
             end;
         end;
       finally
