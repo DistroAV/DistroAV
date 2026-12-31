@@ -1,0 +1,786 @@
+<!DOCTYPE html>
+<!-- SPDX-License-Identifier: GPL-2.0-or-later -->
+<!-- Sends by hand every obs-websocket request in docs/websockets.md. Open it in a
+     browser: there is nothing to install or serve. pytest does not use it. -->
+<!-- Largely written by Claude, from an existing page. -->
+<html lang="en">
+<head>
+<meta charset="UTF-8"/>
+<meta name="viewport" content="width=device-width, initial-scale=1.0"/>
+<title>DistroAV obs-websocket requests</title>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body { font-family: monospace; background: #1a1a1e; color: #e0e0e0; padding: 1.5rem; }
+
+  .shell { max-width: 1240px; }
+  .columns { display: grid; grid-template-columns: minmax(0, 640px) minmax(0, 1fr); gap: 1rem; align-items: start; }
+  .side { position: sticky; top: 1rem; }
+  @media (max-width: 960px) {
+    .columns { grid-template-columns: minmax(0, 1fr); }
+    .side { position: static; }
+  }
+
+  .header { display: flex; align-items: center; gap: 10px; margin-bottom: 1.5rem; }
+
+  .dot {
+    width: 10px; height: 10px; border-radius: 50%; background: #888; flex-shrink: 0; transition: background 0.3s;
+  }
+  .dot.connected { background: #3ddc84; box-shadow: 0 0 0 3px rgba(61,220,132,0.2); }
+  .dot.error     { background: #e24b4a; box-shadow: 0 0 0 3px rgba(226,75,74,0.2); }
+
+  .status-text { font-size: 13px; color: #888; }
+
+  .card {
+    background: #24242a; border: 0.5px solid #38383f; border-radius: 12px; padding: 1.25rem; margin-bottom: 1rem;
+  }
+
+  .card-title {
+    font-size: 12px; font-weight: 500; color: #888; text-transform: uppercase;
+    letter-spacing: 0.06em; margin-bottom: 1rem;
+  }
+
+  .row { display: flex; gap: 8px; align-items: center; margin-bottom: 10px; }
+  .row:last-child { margin-bottom: 0; }
+
+  label { font-size: 13px; color: #888; min-width: 80px; flex-shrink: 0; }
+
+  input[type="text"],
+  input[type="number"],
+  input[type="password"],
+  select {
+    flex: 1; font-family: monospace; font-size: 13px;
+    background: #1a1a1e; border: 0.5px solid #38383f; border-radius: 6px;
+    padding: 7px 10px; color: #e0e0e0; outline: none;
+  }
+  input:focus, select:focus { border-color: #7F77DD; }
+  input.dirty { border-color: #EF9F27; }
+
+  button {
+    font-family: monospace; font-size: 13px; background: #2a2a32;
+    border: 0.5px solid #38383f; border-radius: 6px; color: #e0e0e0;
+    padding: 8px 14px; cursor: pointer; transition: background 0.15s;
+  }
+  button:hover  { background: #34343e; }
+  button:active { background: #1e1e26; }
+  button:disabled { opacity: 0.4; cursor: not-allowed; }
+
+  .btn-connect { width: 100%; padding: 9px; margin-top: 4px; }
+
+  /* Meta + save bar */
+  .output-meta {
+    display: flex; align-items: center; gap: 10px;
+    margin-bottom: 12px; padding-bottom: 12px; border-bottom: 0.5px solid #38383f;
+  }
+  .active-badge { font-size: 11px; border-radius: 20px; padding: 2px 10px; }
+  .active-badge.on  { color: #3ddc84; background: rgba(61,220,132,0.1); }
+  .active-badge.off { color: #888;    background: rgba(136,136,136,0.1); }
+
+
+  /* Start / Stop button */
+  .btn-start {
+    padding: 5px 14px; font-size: 12px;
+    background: #1a3a0a; border-color: #3B6D11; color: #7dbb4a;
+  }
+  .btn-start:hover:not(:disabled) { background: #27500A; border-color: #4a8a18; }
+  .btn-stop {
+    padding: 5px 14px; font-size: 12px;
+    background: #3a0a0a; border-color: #8a2020; color: #e24b4a;
+  }
+  .btn-stop:hover:not(:disabled) { background: #501010; border-color: #aa2828; }
+  .log {
+    background: #111116; border: 0.5px solid #38383f; border-radius: 8px;
+    padding: 10px 12px; font-size: 12px; font-family: monospace; color: #888;
+    min-height: 80px; max-height: 40vh; overflow-y: auto; line-height: 1.6;
+  }
+  .log-line { display: block; overflow-wrap: anywhere; }
+  .log-line.ok   { color: #3ddc84; }
+  .log-line.err  { color: #e24b4a; }
+  .log-line.info { color: #888; }
+
+  .hint { font-size: 12px; color: #888; line-height: 1.6; margin-bottom: 10px; }
+  .hint:last-child { margin-bottom: 0; }
+  .actions { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 1rem; }
+  .actions:last-child { margin-bottom: 0; }
+  .divider { border-top: 0.5px solid #38383f; margin: 1.25rem 0 1rem; }
+  .row label { min-width: 110px; }
+  .row input, .row select, textarea { min-width: 0; }
+  .checks { display: flex; flex-wrap: wrap; gap: 8px 16px; margin-bottom: 1rem; }
+  .checks label { min-width: 0; display: flex; gap: 6px; align-items: center; }
+  textarea {
+    width: 100%; min-height: 90px; font-family: monospace; font-size: 13px; resize: vertical;
+    background: #1a1a1e; border: 0.5px solid #38383f; border-radius: 6px;
+    padding: 7px 10px; color: #e0e0e0; outline: none; margin-bottom: 10px;
+  }
+  textarea:focus { border-color: #7F77DD; }
+  button:focus-visible { outline: 2px solid #7F77DD; outline-offset: 1px; }
+  .btn-start, .btn-stop { padding: 8px 14px; font-size: 13px; }
+  .answer {
+    background: #111116; border: 0.5px solid #38383f; border-radius: 6px;
+    padding: 8px 10px; font-size: 12px; color: #aaa; white-space: pre-wrap; word-break: break-word;
+    max-height: 40vh; overflow-y: auto;
+  }
+</style>
+</head>
+<body>
+
+<div class="shell">
+  <div class="header">
+    <div class="dot" id="dot"></div>
+    <span class="status-text" id="status-text">Not connected</span>
+  </div>
+
+  <div class="columns">
+  <div>
+  <!-- Connection card -->
+  <div class="card">
+    <div class="card-title">OBS WebSocket connection</div>
+    <div class="row">
+      <label for="host">Host</label>
+      <input type="text" id="host" value="localhost" />
+    </div>
+    <div class="row">
+      <label for="port">Port</label>
+      <input type="number" id="port" value="4455" style="max-width:90px;" />
+    </div>
+    <div class="row">
+      <label for="password">Password</label>
+      <input type="password" id="password" placeholder="leave blank if none" />
+    </div>
+    <button class="btn-connect" id="btn-connect" onclick="toggleConnect()">Connect</button>
+  </div>
+
+  <!-- Network Monitor card -->
+  <div class="card">
+    <div class="card-title">DistroAV Network Monitor</div>
+    <div class="output-meta">
+      <span class="active-badge off" id="monitor-badge">? Unknown</span>
+      <span style="flex:1"></span>
+      <button class="needs-obs" onclick="refreshMonitor()" disabled>Refresh</button>
+    </div>
+    <p class="hint">Refresh sends GetNetworkMonitorEnabled, as connecting does. A switch made in OBS shows here after a refresh.</p>
+    <p class="hint">SetNetworkMonitorEnabled</p>
+    <div class="actions">
+      <button class="btn-start needs-obs" onclick="setMonitor(true)" disabled>&#9654; Turn on</button>
+      <button class="btn-stop needs-obs" onclick="setMonitor(false)" disabled>&#9632; Turn off</button>
+      <button class="needs-obs" onclick="sendInvalid()" disabled>Send without "enabled"</button>
+    </div>
+    <p class="hint">DumpNetworkMonitorToLog</p>
+    <div class="actions">
+      <button class="needs-obs" onclick="dumpToLog()" disabled>Dump report to OBS log</button>
+    </div>
+    <p class="hint">Read it in OBS: Help &rarr; Log Files &rarr; View Current Log. Search for "NDI Sender Report".
+      Refused while the monitor is off; blank for the first second or so after turning it on.</p>
+  </div>
+
+  <!-- Outputs card -->
+  <div class="card">
+    <div class="card-title">NDI outputs</div>
+    <div class="output-meta">
+      <span class="active-badge off" id="output-badge">? Unknown</span>
+      <span style="flex:1"></span>
+      <button class="needs-obs" onclick="listOutputs()" disabled>GetOutputList</button>
+    </div>
+    <div class="row">
+      <label for="output">outputName</label>
+      <select id="output" onchange="loadOutput()">
+        <option>NDI Main Output</option>
+        <option>NDI Preview Output</option>
+        <option>NDI Canvas Output</option>
+      </select>
+    </div>
+    <p class="hint">An output that is not there is refused (code 600): the canvas output exists only while its canvas does.
+      Start the preview output from OBS's NDI Output Settings first: started from here before that, it sends the program.</p>
+    <div class="actions">
+      <button class="btn-start needs-obs" onclick="switchOutput('StartOutput')" disabled>StartOutput</button>
+      <button class="btn-stop needs-obs" onclick="switchOutput('StopOutput')" disabled>StopOutput</button>
+      <button class="needs-obs" onclick="switchOutput('ToggleOutput')" disabled>ToggleOutput</button>
+      <button class="needs-obs" onclick="outputStatus()" disabled>GetOutputStatus</button>
+    </div>
+    <div class="row">
+      <label for="output-name">ndi_name</label>
+      <input type="text" id="output-name" />
+    </div>
+    <div class="row">
+      <label for="output-groups">ndi_groups</label>
+      <input type="text" id="output-groups" />
+    </div>
+    <p class="hint">Setting them restarts the NDI sender of an output that is running, and is saved.</p>
+    <div class="actions">
+      <button class="needs-obs" onclick="getOutputSettings()" disabled>GetOutputSettings</button>
+      <button class="needs-obs" onclick="setOutputSettings()" disabled>SetOutputSettings</button>
+    </div>
+  </div>
+
+  <!-- Sources card -->
+  <div class="card">
+    <div class="card-title">NDI sources (ndi_source)</div>
+    <div class="row">
+      <label for="scene">sceneName</label>
+      <select id="scene"></select>
+      <button class="needs-obs" onclick="listScenes()" disabled>GetSceneList</button>
+    </div>
+    <div class="row">
+      <label for="new-input">New inputName</label>
+      <input type="text" id="new-input" value="NDI websocket test" />
+      <button class="needs-obs" onclick="createInput()" disabled>CreateInput</button>
+    </div>
+    <p class="hint">CreateInput uses the settings below.</p>
+    <div class="divider"></div>
+    <div class="row">
+      <label for="input">inputName</label>
+      <select id="input" onchange="getInputSettings()"></select>
+      <button class="needs-obs" onclick="listInputs()" disabled>GetInputList</button>
+    </div>
+    <div class="row">
+      <label for="ndi-source">ndi_source_name</label>
+      <input type="text" id="ndi-source" list="ndi-sources" placeholder="MACHINE (sender)" />
+      <datalist id="ndi-sources"></datalist>
+      <button class="needs-obs" onclick="findNdiSources()" disabled>Find</button>
+    </div>
+    <div id="input-lists"></div>
+    <div class="checks" id="input-checks"></div>
+    <p class="hint">Find sends GetInputPropertiesListPropertyItems, so it needs an input. ndi_fix_alpha_blending adds the
+      alpha filter to the source once, and then reads as off.</p>
+    <div class="actions">
+      <button class="needs-obs" onclick="getInputSettings()" disabled>GetInputSettings</button>
+      <button class="needs-obs" onclick="setInputSettings()" disabled>SetInputSettings</button>
+      <button class="btn-stop needs-obs" onclick="removeInput()" disabled>RemoveInput</button>
+    </div>
+  </div>
+
+  <!-- Filters card -->
+  <div class="card">
+    <div class="card-title">DistroAV filters</div>
+    <div class="row">
+      <label for="filter-source">sourceName</label>
+      <select id="filter-source" onchange="listFilters()"></select>
+      <button class="needs-obs" onclick="listFilterSources()" disabled>Refresh</button>
+    </div>
+    <div class="row">
+      <label for="filter-kind">filterKind</label>
+      <select id="filter-kind">
+        <option>ndi_filter</option>
+        <option>ndi_audiofilter</option>
+        <option>premultiplied_alpha_filter</option>
+      </select>
+    </div>
+    <div class="row">
+      <label for="new-filter">New filterName</label>
+      <input type="text" id="new-filter" value="NDI filter websocket test" />
+      <button class="needs-obs" onclick="createFilter()" disabled>CreateSourceFilter</button>
+    </div>
+    <p class="hint">CreateSourceFilter uses the settings below. Only DistroAV's filters are listed.</p>
+    <div class="divider"></div>
+    <div class="row">
+      <label for="filter">filterName</label>
+      <select id="filter" onchange="getFilter()"></select>
+      <button class="needs-obs" onclick="listFilters()" disabled>GetSourceFilterList</button>
+    </div>
+    <div class="row">
+      <label for="filter-ndiname">ndi_filter_ndiname</label>
+      <input type="text" id="filter-ndiname" placeholder="NDI name to send as" />
+    </div>
+    <div class="row">
+      <label for="filter-groups">ndi_filter_ndigroups</label>
+      <input type="text" id="filter-groups" />
+    </div>
+    <p class="hint">The premultiplied alpha filter has no settings.</p>
+    <div class="actions">
+      <button class="needs-obs" onclick="getFilter()" disabled>GetSourceFilter</button>
+      <button class="needs-obs" onclick="setFilterSettings()" disabled>SetSourceFilterSettings</button>
+      <button class="needs-obs" onclick="enableFilter(true)" disabled>Enable</button>
+      <button class="needs-obs" onclick="enableFilter(false)" disabled>Disable</button>
+      <button class="btn-stop needs-obs" onclick="removeFilter()" disabled>RemoveSourceFilter</button>
+    </div>
+  </div>
+
+  <!-- Any request card -->
+  <div class="card">
+    <div class="card-title">Any other request</div>
+    <div class="row">
+      <label for="raw-type">requestType</label>
+      <input type="text" id="raw-type" value="GetVersion" />
+    </div>
+    <label for="raw-data">requestData (JSON)</label>
+    <textarea id="raw-data" spellcheck="false">{}</textarea>
+    <div class="actions">
+      <button class="needs-obs" onclick="sendRaw()" disabled>Send</button>
+    </div>
+  </div>
+  </div>
+
+  <div class="side">
+    <div class="card">
+      <div class="card-title">Last answer</div>
+      <div class="answer" id="answer">None yet</div>
+    </div>
+    <div class="log" id="log"></div>
+  </div>
+  </div>
+</div>
+
+<script>
+const VENDOR = 'distroav';
+const FILTER_KINDS = ['ndi_filter', 'ndi_audiofilter', 'premultiplied_alpha_filter'];
+
+// The settings of ndi_source, with the values they take: see src/ndi-source.cpp.
+const INPUT_LISTS = {
+  ndi_bw_mode: { 0: 'Highest', 1: 'Lowest', 2: 'Audio only' },
+  ndi_behavior: { 0: 'Keep active', 1: 'Pause when hidden, blank', 2: 'Pause when hidden, last frame' },
+  ndi_behavior_timeout: { 0: 'Clear content', 1: 'Keep content' },
+  ndi_sync: { 1: 'NDI timestamp', 2: 'Source timecode' },
+  latency: { 0: 'Normal', 1: 'Low', 2: 'Lowest' },
+  yuv_range: { 1: 'Partial', 2: 'Full' },
+  yuv_colorspace: { 1: 'BT.601', 2: 'BT.709', 3: 'BT.2100' },
+};
+// OBS leaves a setting at its default out of its answer: these are the plugin's
+const DEFAULT_LIST_VALUES = {
+  ndi_bw_mode: 0, ndi_behavior: 2, ndi_behavior_timeout: 1, ndi_sync: 2, latency: 0, yuv_range: 1, yuv_colorspace: 2,
+};
+const INPUT_CHECKS = {
+  ndi_audio: true, ndi_framesync: false, ndi_recv_hw_accel: false, ndi_fix_alpha_blending: false, ndi_ptz: false,
+};
+
+const $ = (id) => document.getElementById(id);
+const sleep = (ms) => new Promise(resolve => setTimeout(resolve, ms));
+
+let ws = null;
+let connected = false;
+const pending = {};
+let msgId = 1;
+let busy = 0; // requests being answered
+
+function log(msg, type = 'info') {
+  const el = document.getElementById('log');
+  const line = document.createElement('span');
+  line.className = 'log-line ' + type;
+  const now = new Date().toLocaleTimeString('en-GB', { hour12: false });
+  line.textContent = `[${now}] ${msg}`;
+  el.appendChild(line);
+  el.scrollTop = el.scrollHeight;
+}
+
+function setStatus(state, text) {
+  document.getElementById('dot').className = 'dot ' + state;
+  document.getElementById('status-text').textContent = text;
+}
+
+function toggleConnect() { connected ? disconnect() : connect(); }
+
+function updateButtons() {
+  document.querySelectorAll('.needs-obs').forEach(b => { b.disabled = !connected || busy > 0; });
+}
+
+// state: true, false, or null when it is not known
+function setBadge(id, state) {
+  const badge = $(id);
+  badge.className = 'active-badge ' + (state ? 'on' : 'off');
+  badge.textContent = state === null ? '? Unknown' : state ? '● On' : '○ Off';
+}
+function setMonitorBadge(state) { setBadge('monitor-badge', state); }
+function setOutputBadge(state) { setBadge('output-badge', state); }
+
+function connect() {
+  const host = document.getElementById('host').value.trim();
+  const port = document.getElementById('port').value.trim();
+  const url  = `ws://${host}:${port}`;
+  setStatus('', 'Connecting…');
+  log(`Connecting to ${url}…`);
+  const socket = ws = new WebSocket(url);
+  socket.onopen    = () => log('WebSocket open — awaiting Hello…');
+  socket.onmessage = (e) => { if (socket === ws) handleMessage(JSON.parse(e.data)); };
+  socket.onerror   = () => log('WebSocket error', 'err');
+  socket.onclose   = (e) => {
+    if (socket !== ws) return;
+    const wasConnected = connected;
+    connected = false;
+    if (e.code === 4009) {
+      setStatus('error', 'Wrong password');
+      log('OBS refused the password', 'err');
+    } else if (!wasConnected) {
+      setStatus('error', 'Connection failed');
+      log(`Could not connect${e.reason ? ': ' + e.reason : ' — is OBS running, with its WebSocket server on?'}`, 'err');
+    } else {
+      setStatus('', 'Disconnected');
+      log('Disconnected');
+    }
+    document.getElementById('btn-connect').textContent = 'Connect';
+    updateButtons();
+    setMonitorBadge(null);
+    setOutputBadge(null);
+    // Answers that will not come now
+    Object.keys(pending).forEach(id => {
+      pending[id]({ requestStatus: { result: false, code: 0, comment: 'disconnected before the answer' } });
+      delete pending[id];
+    });
+  };
+}
+
+function disconnect() { if (ws) ws.close(); }
+
+async function sha256base64(str) {
+  const buf = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(str));
+  return btoa(String.fromCharCode(...new Uint8Array(buf)));
+}
+
+async function handleMessage(msg) {
+  if (msg.op === 0) {
+    const password = document.getElementById('password').value;
+    let authStr = null;
+    if (msg.d.authentication) {
+      const { challenge, salt } = msg.d.authentication;
+      authStr = await sha256base64(await sha256base64(password + salt) + challenge);
+    }
+    // eventSubscriptions: 0 = none; these requests have no events
+    ws.send(JSON.stringify({ op: 1, d: { rpcVersion: 1, eventSubscriptions: 0, ...(authStr ? { authentication: authStr } : {}) } }));
+    return;
+  }
+  if (msg.op === 2) {
+    connected = true;
+    setStatus('connected', `Connected — OBS WebSocket v${msg.d.negotiatedRpcVersion}`);
+    log(`Identified — rpc v${msg.d.negotiatedRpcVersion}`, 'ok');
+    document.getElementById('btn-connect').textContent = 'Disconnect';
+    updateButtons();
+    loadAll();
+    return;
+  }
+  if (msg.op === 7) {
+    const cb = pending[msg.d.requestId];
+    if (cb) { delete pending[msg.d.requestId]; cb(msg.d); }
+  }
+}
+
+function send(type, data = {}) {
+  const id = String(msgId++);
+  return new Promise((resolve) => {
+    pending[id] = resolve;
+    ws.send(JSON.stringify({ op: 6, d: { requestType: type, requestId: id, requestData: data } }));
+  });
+}
+
+// Makes a request. Returns its answer, or null if OBS refused it.
+async function call(requestType, requestData = {}, label = requestType) {
+  // The connection can go between two requests of one button
+  if (!connected) return null;
+  log(`${label} ${JSON.stringify(requestData)}`);
+  busy++;
+  updateButtons();
+  const start = performance.now();
+  const res = await send(requestType, requestData);
+  const ms = Math.round(performance.now() - start);
+  busy--;
+  updateButtons();
+
+  $('answer').textContent = JSON.stringify(res, null, 2);
+  if (!res.requestStatus.result) {
+    log(`${label} failed: ${res.requestStatus.comment || 'no reason given'} (code ${res.requestStatus.code})`, 'err');
+    return null;
+  }
+  log(`${label} answered (${ms} ms)`, 'ok');
+  return res.responseData || {};
+}
+
+// Calls one of DistroAV's own requests. Returns its answer, or null if it failed.
+// A failure comes in one of two ways: from obs-websocket, in requestStatus, or
+// from DistroAV, as "error" and "message" in its answer.
+async function callDistroAV(requestType, requestData = {}) {
+  const res = await call('CallVendorRequest', { vendorName: VENDOR, requestType, requestData }, requestType);
+  if (!res) {
+    if (connected) log('Is a DistroAV with the Network Monitor requests installed in this OBS?', 'err');
+    return null;
+  }
+  const answer = res.responseData || {};
+  if (answer.error) {
+    log(`${requestType} refused: ${answer.error} — ${answer.message}`, 'err');
+    if (answer.error === 'monitor_off') setMonitorBadge(false);
+    return null;
+  }
+  return answer;
+}
+
+// Fills a select, keeping what is chosen in it if that is still there
+function fillSelect(id, names, choose = $(id).value) {
+  $(id).replaceChildren(...names.map(name => new Option(name, name)));
+  if (names.includes(choose)) $(id).value = choose;
+}
+
+// What is chosen or typed in a field, or null, saying so, if there is nothing
+function need(id, what) {
+  const value = $(id).value.trim();
+  if (!value) log(`${what} is needed first`, 'err');
+  return value || null;
+}
+
+async function loadAll() {
+  await refreshMonitor();
+  await listOutputs();
+  await listScenes();
+  await listInputs();
+  await listFilterSources();
+}
+
+// ---- Network Monitor
+
+async function refreshMonitor() {
+  const answer = await callDistroAV('GetNetworkMonitorEnabled');
+  setMonitorBadge(answer ? answer.enabled : null);
+}
+
+async function setMonitor(enabled) {
+  const answer = await callDistroAV('SetNetworkMonitorEnabled', { enabled });
+  if (answer) setMonitorBadge(answer.enabled);
+}
+
+// To see the error: expect "invalid_request", and the monitor left as it was
+function sendInvalid() { return callDistroAV('SetNetworkMonitorEnabled'); }
+
+async function dumpToLog() {
+  // Only a monitor that is on is dumped
+  if (await callDistroAV('DumpNetworkMonitorToLog')) setMonitorBadge(true);
+}
+
+// ---- Outputs
+
+async function listOutputs() {
+  const res = await call('GetOutputList');
+  if (!res) return;
+  const found = res.outputs.filter(o => o.outputKind === 'ndi_output').map(o => o.outputName);
+  log(`NDI outputs: ${found.join(', ') || 'none'}`);
+  await loadOutput();
+}
+
+async function loadOutput() {
+  $('output-name').value = $('output-groups').value = '';
+  if (await outputStatus() !== null) await getOutputSettings();
+}
+
+// Whether the output is running, or null if it is not there
+async function outputStatus() {
+  const res = await call('GetOutputStatus', { outputName: $('output').value });
+  const active = res ? res.outputActive : null;
+  setOutputBadge(active);
+  return active;
+}
+
+async function switchOutput(requestType) {
+  const before = await outputStatus();
+  if (!await call(requestType, { outputName: $('output').value })) return;
+  const wanted = requestType === 'ToggleOutput' ? !before : requestType === 'StartOutput';
+  // The answer does not say whether the output started, and it can take a moment
+  for (let i = 0; i < 10; i++) {
+    if (await outputStatus() === wanted) return;
+    if (!connected) return;
+    await sleep(300);
+  }
+  log(`The output has not ${wanted ? 'started' : 'stopped'}: see the OBS log`, 'err');
+}
+
+async function getOutputSettings() {
+  const res = await call('GetOutputSettings', { outputName: $('output').value });
+  if (!res) return;
+  $('output-name').value = res.outputSettings.ndi_name || '';
+  $('output-groups').value = res.outputSettings.ndi_groups || '';
+}
+
+async function setOutputSettings() {
+  const ndi_name = need('output-name', 'ndi_name');
+  if (!ndi_name) return;
+  const outputSettings = { ndi_name, ndi_groups: $('output-groups').value.trim() };
+  // Read back, as the plugin replaces characters it does not allow in a name
+  if (await call('SetOutputSettings', { outputName: $('output').value, outputSettings })) {
+    await getOutputSettings();
+    await outputStatus();
+  }
+}
+
+// ---- Sources
+
+function buildInputFields() {
+  for (const [key, options] of Object.entries(INPUT_LISTS)) {
+    const row = document.createElement('div');
+    row.className = 'row';
+    const label = document.createElement('label');
+    label.htmlFor = key;
+    label.textContent = key;
+    const select = document.createElement('select');
+    select.id = key;
+    for (const [value, text] of Object.entries(options)) select.add(new Option(`${value}: ${text}`, value));
+    row.append(label, select);
+    $('input-lists').append(row);
+  }
+  for (const key of Object.keys(INPUT_CHECKS)) {
+    const label = document.createElement('label');
+    const box = document.createElement('input');
+    box.type = 'checkbox';
+    box.id = key;
+    label.append(box, key);
+    $('input-checks').append(label);
+  }
+  showInputSettings({});
+}
+
+function showInputSettings(settings) {
+  $('ndi-source').value = settings.ndi_source_name || '';
+  for (const key of Object.keys(INPUT_LISTS)) $(key).value = settings[key] ?? DEFAULT_LIST_VALUES[key];
+  for (const [key, initial] of Object.entries(INPUT_CHECKS)) $(key).checked = settings[key] ?? initial;
+}
+
+function inputSettings() {
+  const settings = { ndi_source_name: $('ndi-source').value.trim() };
+  for (const key of Object.keys(INPUT_LISTS)) settings[key] = Number($(key).value);
+  for (const key of Object.keys(INPUT_CHECKS)) settings[key] = $(key).checked;
+  return settings;
+}
+
+async function listScenes() {
+  const res = await call('GetSceneList');
+  if (res) fillSelect('scene', res.scenes.map(s => s.sceneName).reverse(), $('scene').value || res.currentProgramSceneName);
+}
+
+async function listInputs(choose) {
+  const res = await call('GetInputList', { inputKind: 'ndi_source' });
+  if (!res) return;
+  fillSelect('input', res.inputs.map(i => i.inputName), choose);
+  if ($('input').value) await getInputSettings();
+}
+
+async function createInput() {
+  const sceneName = need('scene', 'A scene');
+  const inputName = need('new-input', 'A name for the input');
+  if (!sceneName || !inputName) return;
+  const res = await call('CreateInput', { sceneName, inputName, inputKind: 'ndi_source', inputSettings: inputSettings() });
+  if (!res) return;
+  await listInputs(inputName);
+  await listFilterSources(inputName);
+}
+
+async function getInputSettings() {
+  const inputName = need('input', 'An NDI source');
+  if (!inputName) return;
+  // Holds only what is not at its default
+  const res = await call('GetInputSettings', { inputName });
+  if (res) showInputSettings(res.inputSettings);
+}
+
+async function setInputSettings() {
+  const inputName = need('input', 'An NDI source');
+  if (!inputName) return;
+  if (await call('SetInputSettings', { inputName, inputSettings: inputSettings() })) {
+    // The plugin is given them on OBS's next frame, and can change them
+    await sleep(300);
+    await getInputSettings();
+  }
+}
+
+async function findNdiSources() {
+  const inputName = need('input', 'An NDI source');
+  if (!inputName) return;
+  const res = await call('GetInputPropertiesListPropertyItems', { inputName, propertyName: 'ndi_source_name' });
+  if (!res) return;
+  const names = res.propertyItems.map(i => i.itemValue);
+  $('ndi-sources').replaceChildren(...names.map(name => new Option(name, name)));
+  log(`On the network: ${names.join(', ') || 'none'}`);
+}
+
+async function removeInput() {
+  const inputName = need('input', 'An NDI source');
+  if (!inputName || !confirm(`Remove "${inputName}" from every scene in OBS? This cannot be undone from here.`)) return;
+  if (!await call('RemoveInput', { inputName })) return;
+  // OBS answers before the input is gone
+  await sleep(500);
+  await listInputs();
+  await listFilterSources();
+}
+
+// ---- Filters
+
+async function listFilterSources(choose) {
+  const scenes = await call('GetSceneList');
+  const inputs = await call('GetInputList');
+  if (!scenes || !inputs) return;
+  fillSelect('filter-source', [...inputs.inputs.map(i => i.inputName), ...scenes.scenes.map(s => s.sceneName).reverse()], choose);
+  await listFilters();
+}
+
+async function listFilters(choose) {
+  const sourceName = need('filter-source', 'A source');
+  if (!sourceName) return;
+  const res = await call('GetSourceFilterList', { sourceName });
+  if (!res) return;
+  fillSelect('filter', res.filters.filter(f => FILTER_KINDS.includes(f.filterKind)).map(f => f.filterName), choose);
+  if ($('filter').value) await getFilter();
+}
+
+// The settings typed, for a filter of the kind
+function filterSettings(kind) {
+  if (kind === 'premultiplied_alpha_filter') return {};
+  const settings = { ndi_filter_ndigroups: $('filter-groups').value.trim() };
+  // Left out when blank, for the plugin's default
+  const name = $('filter-ndiname').value.trim();
+  if (name) settings.ndi_filter_ndiname = name;
+  return settings;
+}
+
+async function createFilter() {
+  const sourceName = need('filter-source', 'A source');
+  const filterName = need('new-filter', 'A name for the filter');
+  if (!sourceName || !filterName) return;
+  const filterKind = $('filter-kind').value;
+  if (await call('CreateSourceFilter', { sourceName, filterName, filterKind, filterSettings: filterSettings(filterKind) }))
+    await listFilters(filterName);
+}
+
+// The source and filter chosen, as every request about a filter takes them
+function chosenFilter() {
+  const sourceName = need('filter-source', 'A source');
+  const filterName = sourceName && need('filter', 'A DistroAV filter on the source');
+  return filterName ? { sourceName, filterName } : null;
+}
+
+async function getFilter() {
+  const chosen = chosenFilter();
+  const res = chosen && await call('GetSourceFilter', chosen);
+  if (!res) return;
+  $('filter-kind').value = res.filterKind;
+  $('filter-ndiname').value = res.filterSettings.ndi_filter_ndiname || '';
+  $('filter-groups').value = res.filterSettings.ndi_filter_ndigroups || '';
+  log(`${chosen.filterName} (${res.filterKind}) is ${res.filterEnabled ? 'enabled' : 'disabled'}`);
+}
+
+async function setFilterSettings() {
+  const chosen = chosenFilter();
+  const filter = chosen && await call('GetSourceFilter', chosen);
+  if (filter && await call('SetSourceFilterSettings', { ...chosen, filterSettings: filterSettings(filter.filterKind) }))
+    await getFilter();
+}
+
+async function enableFilter(filterEnabled) {
+  const chosen = chosenFilter();
+  if (chosen && await call('SetSourceFilterEnabled', { ...chosen, filterEnabled })) await getFilter();
+}
+
+async function removeFilter() {
+  const chosen = chosenFilter();
+  if (!chosen || !confirm(`Remove "${chosen.filterName}" from "${chosen.sourceName}" in OBS? This cannot be undone from here.`)) return;
+  if (await call('RemoveSourceFilter', chosen)) await listFilters();
+}
+
+// ---- Any request
+
+async function sendRaw() {
+  const requestType = need('raw-type', 'requestType');
+  if (!requestType) return;
+  let data;
+  try {
+    data = JSON.parse($('raw-data').value.trim() || '{}');
+  } catch (e) {
+    log(`requestData is not JSON: ${e.message}`, 'err');
+    return;
+  }
+  await call(requestType, data);
+}
+
+buildInputFields();
+</script>
+</body>
+</html>

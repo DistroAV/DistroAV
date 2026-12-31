@@ -23,6 +23,7 @@
 
 #include "obs-support/obs-app.hpp"
 #include "forms/output-settings.h"
+#include "network-monitor.h"
 #include <Processing.NDI.Lib.h>
 
 #define PLUGIN_MIN_QT_VERSION "6.0.0"
@@ -60,11 +61,15 @@ QString rehostUrl(const char *url);
 QString makeLink(const char *url, const char *text = nullptr);
 bool is_version_supported(const char *version, const char *min_version);
 extern OutputSettings *output_settings;
+extern NetworkMonitor *network_monitor;
 
 #define PLUGIN_UPDATE_URL "https://distroav.org/api/update"
 
 #define PLUGIN_REDIRECT_DISCORD_URL "https://distroav.org/discord"
 #define PLUGIN_REDIRECT_DONATE_URL "https://distroav.org/donate"
+#define PLUGIN_REDIRECT_DOWNLOAD_URL "https://distroav.org/download"
+#define PLUGIN_REDIRECT_HOME_URL "https://distroav.org/"
+#define PLUGIN_REDIRECT_PRIVACY_URL "https://distroav.org/privacy"
 #define PLUGIN_REDIRECT_REPORT_BUG_URL "https://distroav.org/report-bug"
 #define PLUGIN_REDIRECT_HELP_URL "https://distroav.org/help"
 #define PLUGIN_REDIRECT_TROUBLESHOOTING_URL "https://distroav.org/kb/troubleshooting"
