@@ -168,6 +168,9 @@ if ($Installer) {
       Assert-That ($again.ExitCode -eq 0) 'repeat installer exit code 0'
       Assert-That ($again.Log -match 'NDI Runtime: already latest') 'latest runtime detected'
       Assert-That ($again.Log -notmatch 'NDIRuntimeInstaller\.exe|silent install requested, downloading') 'latest runtime not downloaded or executed again'
+      $forced = Invoke-Installer 'runtime-forced' @('/FORCEINSTALLNDI')
+      Assert-That ($forced.ExitCode -eq 0) 'forced installer exit code 0'
+      Assert-That ($forced.Log -match '(?s)Filename: [^\r\n]*\\NDIRuntimeInstaller\.exe.*?Process exit code: 0') 'forced install runs over the latest runtime'
       Assert-That (Test-NdiRuntimeInstalled) 'NDI Runtime remains installed'
     }
   }

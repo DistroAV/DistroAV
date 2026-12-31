@@ -55,7 +55,7 @@ Name: "{group}\Debug {#MyAppName} (OBS verbose log)"; Filename: "{code:GetOBSDir
 [Run]
 ; Interactive by default: the user must see and accept the NDI Runtime EULA. {tmp} is removed automatically on exit.
 Filename: "{tmp}\NDIRuntimeInstaller.exe"; StatusMsg: "Installing NDI 6 Runtime..."; Flags: waituntilterminated; Check: ShouldRunNDIInstaller(False)
-; Silent mode, only when explicitly requested with /INSTALLNDI (the caller accepts the NDI EULA).
+; Silent mode, only when explicitly requested with /INSTALLNDI or /FORCEINSTALLNDI (the caller accepts the NDI EULA).
 Filename: "{tmp}\NDIRuntimeInstaller.exe"; Parameters: "/VERYSILENT /NORESTART /SUPPRESSMSGBOXES"; Flags: waituntilterminated; Check: ShouldRunNDIInstaller(True)
 
 [Code]
@@ -297,11 +297,12 @@ begin
 end;
 
 // Silent installs skip the NDI Runtime (same as /SKIPINSTALLNDI) unless /INSTALLNDI is passed.
-// /SKIPINSTALLNDI wins if both are passed. Interactive installs follow the installndi task.
+// /FORCEINSTALLNDI does the same, and installs even if the latest version is already installed.
+// /SKIPINSTALLNDI wins over both. Interactive installs follow the installndi task.
 function WantsNDIRuntime: Boolean;
 begin
   if WizardSilent then
-    Result := HasSwitch('/INSTALLNDI') and not HasSwitch('/SKIPINSTALLNDI')
+    Result := (HasSwitch('/INSTALLNDI') or HasSwitch('/FORCEINSTALLNDI')) and not HasSwitch('/SKIPINSTALLNDI')
   else
     Result := WizardIsTaskSelected('installndi');
 end;
@@ -325,6 +326,11 @@ var
   Installed: Int64;
 begin
   Result := False;
+  if HasSwitch('/FORCEINSTALLNDI') then
+    begin
+      Log('NDI Runtime: install forced, installed version not checked.');
+      Exit;
+    end;
   if not RegQueryStringValue(HKLM, 'SYSTEM\CurrentControlSet\Control\Session Manager\Environment', 'NDI_RUNTIME_DIR_V6', RuntimeDir) then
     Exit;
   if not GetPackedVersion(AddBackslash(RuntimeDir) + 'Processing.NDI.Lib.x64.dll', Installed) then

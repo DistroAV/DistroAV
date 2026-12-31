@@ -79,14 +79,21 @@ interactive setup, a cross-version upgrade, or plugin operation in OBS. GitHub
 requires the workflow to exist on the default branch before it can be dispatched;
 select the branch to test when running it.
 
+`tools/test-installer-sandbox.ps1` runs the same test locally in a new Windows
+Sandbox, using the installer GitHub Actions built for the checked-out commit. With
+`-Wizard`, it tests the interactive setup instead.
+
 The Windows installer always offers the latest NDI Runtime, so that it gets updated
 along with DistroAV. It skips the download when the installed version is the same as
 or newer than `https://distroav.org/api/ndi-runtime/windows/version`; if that check
 fails, it downloads the runtime. The installer must only use distroav.org URLs, never
-NDI's directly. Silent installs skip it unless `/INSTALLNDI` is
-passed, which accepts the NDI license. `/SKIPINSTALLNDI` states the default
-explicitly, wins if both are passed, and also hides the option in the interactive
-wizard.
+NDI's directly.
+
+Silent installs skip the runtime unless `/INSTALLNDI` is passed, which accepts the
+NDI license. `/FORCEINSTALLNDI` does the same and also ignores the installed
+version, for repairs; in the interactive wizard it only ignores the version. The
+checksum and signature are still required. `/SKIPINSTALLNDI` states the default
+explicitly, wins over the other two, and also hides the option in the wizard.
 
 The Windows installer downloads the NDI Runtime checksum from
 `https://distroav.org/api/ndi-runtime/windows/sha256` and requires both a matching
