@@ -30,6 +30,12 @@ scripts/run-integration-tests.sh
 
 It uses the newest OBS release in `/Applications`, and the
 `build_macos/rundir/RelWithDebInfo/distroav.plugin` just built.
+OBS is found by itself only if its name has a version, like `OBS 33.0.3.app`.
+For a plain `OBS.app`, name it:
+
+```bash
+export DISTROAV_OBS_BINARY=/Applications/OBS.app/Contents/MacOS/OBS
+```
 
 **Linux**
 
@@ -370,6 +376,26 @@ Four things are particular to macOS, and handled by the fixture:
   answers, so the profile says both were done.
 - OBS is told to quit with SIGINT, which is a normal quit in every version since
   23.2; SIGTERM only is since 32.1.
+
+If tests fail with "NDI source ... not found", macOS may be denying Local
+Network access to the app the suite is started from (a terminal, or an editor
+such as VS Code).
+NDI then neither announces nor finds a source, even on the same machine.
+Allow the app in System Settings > Privacy & Security > Local Network, or use
+the discovery server of the NDI SDK for Apple, on this machine only.
+Start it and leave it running:
+
+```bash
+"/Library/NDI SDK for Apple/bin/Application.Mac.NDI.DirectoryService" -bind 127.0.0.1
+```
+
+Then, in another terminal:
+
+```bash
+export NDI_CONFIG_DIR="$(mktemp -d)"
+echo '{"ndi":{"networks":{"discovery":"127.0.0.1"}}}' > "$NDI_CONFIG_DIR/ndi-config.v1.json"
+scripts/run-integration-tests.sh
+```
 
 OBS's own colour source is not as bright on every platform: white comes out as
 113 in OBS 32.2's own screenshot of the scene on macOS.
