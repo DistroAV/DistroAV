@@ -556,24 +556,18 @@ void *ndi_source_thread(void *data)
 	//
 	while (s->running) {
 
-		// If the property dialog is open, update the list of NDI sources if changed
+		// If the property dialog is open, refresh its status and list of NDI sources if changed
 		// if (s->config.properties_dialog_open && s->config.properties_dialog_open->load()) {
 		if (s->properties_dialog_open && s->properties_dialog_open->load() > 0) {
 			if (s->update_properties->exchange(false)) {
-				auto properties = ndi_source_getproperties(s);
-				auto source_list_property = obs_properties_get(properties, PROP_SOURCE);
-				obs_property_list_clear(source_list_property);
-				auto ndi_sources = network_monitor->getNDISourceList();
-				for (auto &source : ndi_sources) {
-					obs_property_list_add_string(source_list_property, source.c_str(),
-								     source.c_str());
-				}
 				auto settings = obs_source_get_settings(s->obs_source);
 				std::string status = network_monitor->getReceiverStatus(s->ndi_receiver_info);
 				obs_data_set_string(settings, PROP_STATUS, status.c_str());
+				obs_data_release(settings);
+				// Makes the dialog call ndi_source_getproperties() again, which lists the current NDI sources
 				obs_source_update_properties(s->obs_source);
 				obs_log(LOG_DEBUG,
-					"'%s' ndi_source_thread: Property dialog open; Updated NDI source list",
+					"'%s' ndi_source_thread: Property dialog open; Requested a properties refresh",
 					obs_source_name);
 			}
 		}
