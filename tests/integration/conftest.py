@@ -355,7 +355,7 @@ def install_plugin_bundle(config_dir: Path, bundle: Path):
     build, so that what was built is left as it was."""
     plugins = config_dir / "plugins"
     plugins.mkdir(parents=True, exist_ok=True)
-    target = plugins / "distroav.plugin"
+    target = plugins / bundle.name
     shutil.copytree(bundle, target, symlinks=True)
     result = subprocess.run(["codesign", "--force", "--sign", "-", "--options", "runtime", str(target)],
                             capture_output=True, text=True)
@@ -392,6 +392,30 @@ def install_plugin(config_dir: Path, plugin_dir: Path):
     (root / "bin" / "64bit").mkdir(parents=True)
     shutil.copy2(plugin_dir / PLUGIN_LIB, root / "bin" / "64bit" / PLUGIN_LIB)
     shutil.copytree(plugin_dir / "distroav" / "locale", root / "data" / "locale")
+
+
+def find_ui_driver():
+    """The newest build of the module the dialog tests use the plugin's dialogs
+    with (ui_driver/), or None if it was not built, when those tests are skipped"""
+    name = "distroav-ui-driver" + (".plugin" if IS_MAC else ".dll" if IS_WIN else ".so")
+    builds = [b for b in REPO_ROOT.glob(f"build_*/ui_driver/*/{name}") if b.parent.name != "Debug"]
+    return max(builds, key=lambda b: b.stat().st_mtime, default=None)
+
+
+def install_ui_driver(config_dir: Path, home: Path):
+    driver = find_ui_driver()
+    if IS_WIN:
+        target = home / "obs-plugins" / "64bit" / "distroav-ui-driver.dll"
+        # The OBS folder is kept from run to run: leave no older one in it
+        target.unlink(missing_ok=True)
+        if driver is not None:
+            copy_replace(driver, target)
+    elif driver is not None and IS_MAC:
+        install_plugin_bundle(config_dir, driver)
+    elif driver is not None:
+        folder = config_dir / "plugins" / "distroav-ui-driver" / "bin" / "64bit"
+        folder.mkdir(parents=True)
+        shutil.copy2(driver, folder / driver.name)
 
 
 def write_obs_config(config_dir: Path, ws_port, ws_password, main_output_name, preview_output_name):
@@ -599,14 +623,25 @@ class World:
     def log_path(self) -> Path:
         return self._obs.log_path
 
-    def restart_obs(self):
-        """Quit OBS and start it again on the same profile"""
+    def restart_obs(self, **plugin_config):
+        """Quit OBS and start it again on the same profile, with the values of
+        `plugin_config` put in the plugin's settings in between"""
         clean = self._obs.stop()
+        if plugin_config:
+            self._write_plugin_config(plugin_config)
         # Start again whatever the quit was like, so that one bad quit is one
         # failure and not the end of every test after it
         self._obs.start()
         assert clean, (f"OBS did not quit cleanly (exit status {self._obs.last_returncode}; None means "
                        "it had to be killed)")
+
+    def _write_plugin_config(self, values):
+        path = self.config_dir / "user.ini"
+        lines = [line for line in path.read_text(encoding="utf-8-sig").splitlines()
+                 if line.split("=", 1)[0] not in values]
+        at = lines.index("[NDIPlugin]") + 1
+        lines[at:at] = [f"{key}={value}" for key, value in values.items()]
+        path.write_text("\n".join(lines) + "\n", encoding="utf-8")
 
     def plugin_config(self, key: str):
         """The value of `key` in the plugin's section of OBS's settings as it is
@@ -821,6 +856,7 @@ def obs_world(tmp_path_factory, request):
             pytest.exit(str(e), returncode=4)
     else:
         (install_plugin_bundle if IS_MAC else install_plugin)(config_dir, plugin)
+    install_ui_driver(config_dir, home)
 
     scratch = tmp_path_factory.mktemp("world")
     obs = ObsProcess(binary, home, scratch / "obs.log", ws_port, ws_password,

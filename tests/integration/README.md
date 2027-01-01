@@ -6,7 +6,8 @@ These tests boot a real OBS Studio with the DistroAV plugin loaded, and check
 what the plugin does with NDI streams.
 They are strictly external: nothing under `src/` is built differently for them.
 OBS is driven only through obs-websocket and the OBS sources, outputs and
-filters API.
+filters API, and the plugin's dialogs through a module made for it (see
+"Dialogs").
 NDI senders and receivers written for the tests (cyndilib) stand in for the
 network.
 
@@ -269,6 +270,25 @@ shows it publishes its source alone.
 An audio filter's stream has no picture, so a receiver connects to it with
 `wait_for_video=False`.
 
+## Dialogs
+
+obs-websocket cannot reach a dialog, so the tests of one use `ui_driver/`, a
+small OBS module that reads, sets and clicks widgets when asked over
+obs-websocket.
+It is for the tests only: it is built when asked for, apart from the plugin, and
+is never installed or packaged.
+To build it along with the plugin, add `-DENABLE_UI_TEST_DRIVER=ON` when
+configuring, for example on macOS:
+
+```bash
+cmake --preset macos -DENABLE_UI_TEST_DRIVER=ON
+cmake --build build_macos --config RelWithDebInfo
+```
+
+The suite finds it in `build_*/ui_driver/<config>` and puts it in the OBS it
+runs.
+Without it, the tests in `test_settings_dialog.py` are skipped.
+
 ## What is covered
 
 | Module | Covers |
@@ -282,6 +302,7 @@ An audio filter's stream has no picture, so a receiver connects to it with
 | `test_preview_output.py` | In studio mode the Preview Output publishes the preview scene. |
 | `test_settings_persistence.py` | Source settings and the main output's on/off, also when set over obs-websocket, survive a restart. |
 | `test_network_monitor_websocket.py` | The Network Monitor's obs-websocket requests: reading and switching its state, which survives a restart; refusing a switch without true or false; writing every report to the log, with real percentages and `N/A` for what was not tested; and switching off in under a second. |
+| `test_settings_dialog.py` | The settings dialog: an edit is kept when something else refreshes the dialog; Apply and Enter save, rename the live output, show why an output did not start, and keep the dialog open; Close discards only what was not applied; both buttons say if there are unsaved edits; the Network Monitor button. Needs the UI driver (see "Dialogs"). |
 | `test_ndi_helpers.py`, `test_strays.py` | The suite's own helpers and guard, with no OBS. |
 
 `websocket_requests.html` is not a test: it is a page to send the plugin's
@@ -289,7 +310,7 @@ obs-websocket requests by hand (see [docs/websockets.md](../../docs/websockets.m
 Open it in a browser and connect it to an OBS with the plugin.
 
 Not covered: the `ndi_behavior` setting (what the source does while not
-visible), the dialogs, the update check, and PTZ and tally.
+visible), the dialogs other than the settings one, the update check, and PTZ and tally.
 Nothing here asserts latency or dropped frames: those are timing properties and
 noisy on shared hosts.
 
