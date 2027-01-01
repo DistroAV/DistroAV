@@ -108,6 +108,11 @@ OutputSettings::OutputSettings(QWidget *parent) : QDialog(parent), ui(new Ui::Ou
 	connect(ui->toolButtonAutoCheckForUpdates, &QToolButton::toggled, this, updateAutoUpdateState);
 	updateAutoUpdateState(ui->toolButtonAutoCheckForUpdates->isChecked());
 
+	// Qt orders the buttons differently on each OS. Use the Windows order (0) everywhere: Apply at the far right.
+	// Without ensurePolished() first, the order is ignored when OBS has a theme stylesheet.
+	ui->buttonBox->ensurePolished();
+	ui->buttonBox->setStyleSheet("QDialogButtonBox { button-layout: 0; }");
+
 	// Apply saves and keeps the dialog open; Close only closes it.
 	QPushButton *applyButton = ui->buttonBox->button(QDialogButtonBox::Apply);
 	connect(applyButton, &QPushButton::clicked, this, &OutputSettings::onFormAccepted);
