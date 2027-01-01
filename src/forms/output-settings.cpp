@@ -107,11 +107,12 @@ OutputSettings::OutputSettings(QWidget *parent) : QDialog(parent), ui(new Ui::Ou
 	connect(ui->toolButtonAutoCheckForUpdates, &QToolButton::toggled, this, updateAutoUpdateState);
 	updateAutoUpdateState(ui->toolButtonAutoCheckForUpdates->isChecked());
 
-	connect(ui->buttonBox, SIGNAL(accepted()), this, SLOT(onFormAccepted()));
-
-	// Add an Apply button that applies changes but keeps the dialog open.
-	QAbstractButton *applyButton = ui->buttonBox->addButton(QDialogButtonBox::Apply);
-	connect(applyButton, &QAbstractButton::clicked, this, &OutputSettings::onFormAccepted);
+	// Apply saves and keeps the dialog open; Close only closes it.
+	QPushButton *applyButton = ui->buttonBox->button(QDialogButtonBox::Apply);
+	connect(applyButton, &QPushButton::clicked, this, &OutputSettings::onFormAccepted);
+	// Enter must apply. Without an explicit default, Qt could pick Close and the edits would be lost.
+	applyButton->setDefault(true);
+	ui->buttonBox->button(QDialogButtonBox::Close)->setAutoDefault(false);
 
 	// Listen for external config changes so the dialog can update while visible.
 	connect(ConfigNotifier::instance(), &ConfigNotifier::configChanged, this, &OutputSettings::onConfigChanged);
@@ -179,12 +180,7 @@ OutputSettings::OutputSettings(QWidget *parent) : QDialog(parent), ui(new Ui::Ou
 			    : QTStr(ndiVersionCheckResult ? "NDIPlugin.OutputSettings.Status.MeetsMinimum"
 							  : "NDIPlugin.OutputSettings.Status.BelowMinimum"));
 
-	auto *networkMonitorButton = new QPushButton(tr("Network Monitor"), this);
-	networkMonitorButton->setSizePolicy(QSizePolicy::Minimum, QSizePolicy::Fixed);
-	networkMonitorButton->adjustSize();
-	networkMonitorButton->setFixedWidth(networkMonitorButton->sizeHint().width());
-	ui->horizontalLayoutFooter->insertWidget(0, networkMonitorButton);
-	connect(networkMonitorButton, &QPushButton::clicked, this, []() { open_network_monitor_dialog(); });
+	connect(ui->pushButtonNetworkMonitor, &QPushButton::clicked, this, []() { open_network_monitor_dialog(); });
 
 	// DistroAV Section Logic
 	// Check For Update Button
@@ -516,6 +512,10 @@ void OutputSettings::onFormAccepted()
 	} else {
 		canvas_output_stop();
 	}
+
+	// After Apply the dialog is still open: show what was saved and any output error.
+	if (isVisible())
+		refreshUI();
 }
 
 void OutputSettings::showEvent(QShowEvent *)

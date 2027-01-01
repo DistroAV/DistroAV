@@ -1068,6 +1068,23 @@
                 </layout>
             </item>
             <item>
+                <widget class="Line" name="lineNetworkMonitorSeparator">
+                    <property name="orientation">
+                        <enum>Qt::Horizontal</enum>
+                    </property>
+                </widget>
+            </item>
+            <item alignment="Qt::AlignHCenter">
+                <widget class="QPushButton" name="pushButtonNetworkMonitor">
+                    <property name="text">
+                        <string>Network Monitor</string>
+                    </property>
+                    <property name="autoDefault">
+                        <bool>false</bool>
+                    </property>
+                </widget>
+            </item>
+            <item>
                 <widget class="Line" name="line2">
                     <property name="orientation">
                         <enum>Qt::Horizontal</enum>
@@ -1175,7 +1192,7 @@
                         <enum>Qt::Horizontal</enum>
                     </property>
                     <property name="standardButtons">
-                        <set>QDialogButtonBox::Cancel|QDialogButtonBox::Ok</set>
+                        <set>QDialogButtonBox::Apply|QDialogButtonBox::Close</set>
                     </property>
                 </widget>
             </item>
@@ -1183,22 +1200,6 @@
     </widget>
     <resources />
     <connections>
-        <connection>
-            <sender>buttonBox</sender>
-            <signal>accepted()</signal>
-            <receiver>OutputSettings</receiver>
-            <slot>accept()</slot>
-            <hints>
-                <hint type="sourcelabel">
-                    <x>248</x>
-                    <y>254</y>
-                </hint>
-                <hint type="destinationlabel">
-                    <x>157</x>
-                    <y>274</y>
-                </hint>
-            </hints>
-        </connection>
         <connection>
             <sender>buttonBox</sender>
             <signal>rejected()</signal>
