@@ -2,7 +2,7 @@
 
 #define MyProjectName "@CMAKE_PROJECT_NAME@"
 #define MyAppName "@PLUGIN_DISPLAY_NAME@"
-#define MyAppVersion "@CMAKE_PROJECT_VERSION@"
+#define MyAppVersion "@PLUGIN_VERSION_FULL@"
 #define MyAppPublisher "@PLUGIN_AUTHOR@"
 #define MyAppURL "@PLUGIN_WEBSITE@"
 #define MyAppId "@WINDOWS_APP_UUID@"

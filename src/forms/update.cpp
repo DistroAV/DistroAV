@@ -110,6 +110,7 @@ PluginUpdateInfo::PluginUpdateInfo(const int httpStatusCode_, const QString &res
 		jsonObject["minAutoUpdateCheckIntervalSeconds"].toInt(DEFAULT_MIN_AUTO_UPDATE_CHECK_INTERVAL_SECONDS);
 
 	versionCurrent = QVersionNumber::fromString(PLUGIN_VERSION);
+	isCurrentPrerelease = QString(PLUGIN_VERSION).contains('-');
 
 #if 0
 	// For testing purposes only
@@ -124,6 +125,14 @@ PluginUpdateInfo::PluginUpdateInfo(const int httpStatusCode_, const QString &res
 		errorData = "versionLatest == null";
 		return;
 	}
+}
+
+bool PluginUpdateInfo::isUpdateAvailable() const
+{
+	if (versionLatest == versionCurrent) {
+		return isCurrentPrerelease && !releaseTag.contains('-');
+	}
+	return versionLatest > versionCurrent;
 }
 
 class PluginUpdate : public QDialog {
@@ -153,9 +162,8 @@ public:
 		ui->labelVersionNew->setTextInteractionFlags(Qt::LinksAccessibleByMouse |
 							     Qt::LinksAccessibleByKeyboard);
 
-		QVersionNumber yourVersion = QVersionNumber::fromString(PLUGIN_VERSION);
 		textTemp = QString("<font size='+1'>%1</font>")
-				   .arg(QTStr("NDIPlugin.Update.YourVersion").arg(yourVersion.toString()));
+				   .arg(QTStr("NDIPlugin.Update.YourVersion").arg(PLUGIN_VERSION));
 		ui->labelVersionYours->setText(textTemp);
 
 		textTemp = QString("<h3>%1</h3>").arg(Str("NDIPlugin.Update.ReleaseNotes"));
@@ -350,8 +358,7 @@ void onCheckForUpdateNetworkFinish(const int httpStatusCode, const QString &resp
 	obs_log(LOG_DEBUG, "onCheckForUpdateNetworkFinish: Success! httpStatusCode=%d", httpStatusCode);
 	obs_log(LOG_DEBUG, "onCheckForUpdateNetworkFinish: jsonDocument='%s'",
 		pluginUpdateInfo.jsonDocument.toJson().constData());
-	obs_log(LOG_DEBUG, "onCheckForUpdateNetworkFinish: versionCurrent=%s",
-		QT_TO_UTF8(pluginUpdateInfo.versionCurrent.toString()));
+	obs_log(LOG_DEBUG, "onCheckForUpdateNetworkFinish: versionCurrent=%s", PLUGIN_VERSION);
 	obs_log(LOG_DEBUG, "onCheckForUpdateNetworkFinish: %sversionLatest=%s",
 		pluginUpdateInfo.fakeVersionLatest ? "FAKE " : "",
 		QT_TO_UTF8(pluginUpdateInfo.versionLatest.toString()));
@@ -377,9 +384,9 @@ void onCheckForUpdateNetworkFinish(const int httpStatusCode, const QString &resp
 		}
 	}
 
-	// Both user requested and non-user requested update checks ignore versionLatest <= versionCurrent
-	if (forceUpdate < 1 && pluginUpdateInfo.versionLatest <= pluginUpdateInfo.versionCurrent) {
-		obs_log(LOG_DEBUG, "onCheckForUpdateNetworkFinish: versionLatest <= versionCurrent; ignoring update");
+	// Both user requested and non-user requested update checks stop here if there is no newer version
+	if (forceUpdate < 1 && !pluginUpdateInfo.isUpdateAvailable()) {
+		obs_log(LOG_DEBUG, "onCheckForUpdateNetworkFinish: no newer version; ignoring update");
 		return;
 	}
 

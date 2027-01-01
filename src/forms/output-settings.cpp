@@ -274,12 +274,11 @@ OutputSettings::OutputSettings(QWidget *parent) : QDialog(parent), ui(new Ui::Ou
 				return false;
 			}
 
-			if (pluginUpdateInfo.versionLatest <= pluginUpdateInfo.versionCurrent &&
-			    Config::UpdateForce < 1) {
+			if (!pluginUpdateInfo.isUpdateAvailable() && Config::UpdateForce < 1) {
 				QMessageBox::information(
 					this, QTStr("NDIPlugin.Update.NoUpdateAvailable").arg(PLUGIN_DISPLAY_NAME),
 					QTStr("NDIPlugin.Update.YouAreUpToDate")
-						.arg(PLUGIN_DISPLAY_NAME, pluginUpdateInfo.versionCurrent.toString()));
+						.arg(PLUGIN_DISPLAY_NAME, PLUGIN_VERSION));
 				return false;
 			}
 

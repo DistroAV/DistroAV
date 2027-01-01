@@ -49,6 +49,13 @@ public:
 	bool fakeVersionLatest = false;
 	QVersionNumber versionLatest;
 	QVersionNumber versionCurrent;
+	bool isCurrentPrerelease = false;
+
+	/**
+	 * versionLatest and versionCurrent only hold the numbers, so a pre-release
+	 * ("6.3.0-rc1") is told apart from its final release ("6.3.0") here.
+	 */
+	bool isUpdateAvailable() const;
 };
 
 /**

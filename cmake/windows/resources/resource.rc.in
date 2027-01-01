@@ -20,12 +20,12 @@ BEGIN
         BEGIN
             VALUE "CompanyName", "${PLUGIN_AUTHOR}"
             VALUE "FileDescription", "${PROJECT_NAME}"
-            VALUE "FileVersion", "${PROJECT_VERSION}"
+            VALUE "FileVersion", "${PLUGIN_VERSION_FULL}"
             VALUE "InternalName", "${PROJECT_NAME}"
             VALUE "LegalCopyright", "(C) ${CURRENT_YEAR} ${PLUGIN_AUTHOR}"
             VALUE "OriginalFilename", "${PROJECT_NAME}"
             VALUE "ProductName", "${PROJECT_NAME}"
-            VALUE "ProductVersion", "${PROJECT_VERSION}"
+            VALUE "ProductVersion", "${PLUGIN_VERSION_FULL}"
         END
     END
     BLOCK "VarFileInfo"
