@@ -37,10 +37,13 @@ private slots:
 private:
 	// With reloadFields false, fields holding an edit that is not saved yet are left alone.
 	void refreshUI(bool reloadFields = true);
-	bool updateField(QWidget *field, const QVariant &shown, const QVariant &saved, bool reload);
+	QVariant fieldValue(QWidget *field) const;
+	bool updateField(QWidget *field, const QVariant &saved, bool reload);
+	void updateButtons();
 
 private:
 	std::unique_ptr<Ui::OutputSettings> ui;
 	// The saved value each field was last given; a field showing anything else has been edited.
 	QHash<QWidget *, QVariant> savedValues;
+	QString closeText;
 };

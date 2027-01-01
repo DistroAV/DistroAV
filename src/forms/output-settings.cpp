@@ -113,7 +113,21 @@ OutputSettings::OutputSettings(QWidget *parent) : QDialog(parent), ui(new Ui::Ou
 	connect(applyButton, &QPushButton::clicked, this, &OutputSettings::onFormAccepted);
 	// Enter must apply. Without an explicit default, Qt could pick Close and the edits would be lost.
 	applyButton->setDefault(true);
-	ui->buttonBox->button(QDialogButtonBox::Close)->setAutoDefault(false);
+	auto *closeButton = ui->buttonBox->button(QDialogButtonBox::Close);
+	closeButton->setAutoDefault(false);
+	closeText = closeButton->text();
+
+	// Both buttons show whether there are unsaved edits.
+	for (auto *field : {ui->mainOutputName, ui->mainOutputGroups, ui->previewOutputName, ui->previewOutputGroups,
+			    ui->canvasOutputName, ui->canvasOutputGroups})
+		connect(field, &QLineEdit::textChanged, this, &OutputSettings::updateButtons);
+	for (auto *field : {ui->mainOutputGroupBox, ui->previewOutputGroupBox, ui->canvasOutputGroupBox})
+		connect(field, &QGroupBox::toggled, this, &OutputSettings::updateButtons);
+	for (auto *field : std::initializer_list<QAbstractButton *>{ui->tallyProgramCheckBox, ui->tallyPreviewCheckBox,
+								    ui->toolButtonAutoCheckForUpdates})
+		connect(field, &QAbstractButton::toggled, this, &OutputSettings::updateButtons);
+	for (auto *field : {ui->canvasOutputCanvas, ui->canvasOutputAudioTrack})
+		connect(field, &QComboBox::currentIndexChanged, this, &OutputSettings::updateButtons);
 
 	// Listen for external config changes so the dialog can update while visible.
 	connect(ConfigNotifier::instance(), &ConfigNotifier::configChanged, this, &OutputSettings::onConfigChanged);
@@ -540,9 +554,38 @@ void OutputSettings::onConfigChanged()
 	refreshUI(false);
 }
 
-// Records the saved value of a field. Returns true if the field must now be set to it.
-bool OutputSettings::updateField(QWidget *field, const QVariant &shown, const QVariant &saved, bool reload)
+// The value a field shows now, comparable to the one in savedValues.
+QVariant OutputSettings::fieldValue(QWidget *field) const
 {
+	if (field == ui->canvasOutputCanvas)
+		return ui->canvasOutputCanvas->currentData(CanvasUuidRole).toString();
+	if (auto *comboBox = qobject_cast<QComboBox *>(field))
+		return comboBox->currentIndex();
+	if (auto *lineEdit = qobject_cast<QLineEdit *>(field))
+		return lineEdit->text();
+	if (auto *groupBox = qobject_cast<QGroupBox *>(field))
+		return groupBox->isChecked();
+	if (auto *button = qobject_cast<QAbstractButton *>(field))
+		return button->isChecked();
+	return {};
+}
+
+void OutputSettings::updateButtons()
+{
+	bool edited = false;
+	for (auto it = savedValues.cbegin(); it != savedValues.cend() && !edited; ++it)
+		edited = fieldValue(it.key()) != it.value();
+
+	ui->buttonBox->button(QDialogButtonBox::Apply)->setEnabled(edited);
+	// In a button text, a single & would mark a shortcut key.
+	ui->buttonBox->button(QDialogButtonBox::Close)
+		->setText(edited ? QTStr("NDIPlugin.OutputSettings.DiscardAndClose").replace("&", "&&") : closeText);
+}
+
+// Records the saved value of a field. Returns true if the field must now be set to it.
+bool OutputSettings::updateField(QWidget *field, const QVariant &saved, bool reload)
+{
+	const auto shown = fieldValue(field);
 	const auto previous = savedValues.constFind(field);
 	const bool edited = previous != savedValues.constEnd() && *previous != shown;
 	savedValues.insert(field, saved);
@@ -553,11 +596,11 @@ void OutputSettings::refreshUI(bool reloadFields)
 {
 	auto config = Config::Current();
 	auto setText = [this, reloadFields](QLineEdit *field, const QString &saved) {
-		if (updateField(field, field->text(), saved, reloadFields))
+		if (updateField(field, saved, reloadFields))
 			field->setText(saved);
 	};
 	auto setChecked = [this, reloadFields](auto *field, bool saved) {
-		if (updateField(field, field->isChecked(), saved, reloadFields))
+		if (updateField(field, saved, reloadFields))
 			field->setChecked(saved);
 	};
 	// S/D/R indicators: green = yes, red = no, grey = unknown (Network Monitor off).
@@ -640,7 +683,7 @@ void OutputSettings::refreshUI(bool reloadFields)
 	}
 	auto trackIndex = ui->canvasOutputAudioTrack->currentIndex();
 	const auto savedTrackIndex = std::clamp(config->CanvasOutputAudioTrack, 1, MAX_AUDIO_MIXES) - 1;
-	if (updateField(ui->canvasOutputAudioTrack, trackIndex, savedTrackIndex, reloadFields))
+	if (updateField(ui->canvasOutputAudioTrack, savedTrackIndex, reloadFields))
 		trackIndex = savedTrackIndex;
 	QStringList shownTrackLabels;
 	for (int i = 0; i < ui->canvasOutputAudioTrack->count(); i++)
@@ -679,7 +722,7 @@ void OutputSettings::refreshUI(bool reloadFields)
 		}
 	};
 	addIfMissing(savedCanvasUuid, config->CanvasOutputCanvasName);
-	if (updateField(ui->canvasOutputCanvas, canvasUuid, savedCanvasUuid, reloadFields))
+	if (updateField(ui->canvasOutputCanvas, savedCanvasUuid, reloadFields))
 		canvasUuid = savedCanvasUuid;
 	else
 		addIfMissing(canvasUuid, canvasName);
@@ -714,4 +757,6 @@ void OutputSettings::refreshUI(bool reloadFields)
 	setChecked(ui->tallyPreviewCheckBox, config->TallyPreviewEnabled);
 
 	setChecked(ui->toolButtonAutoCheckForUpdates, config->AutoCheckForUpdates());
+
+	updateButtons();
 }
