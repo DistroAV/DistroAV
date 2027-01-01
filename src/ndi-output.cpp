@@ -62,8 +62,8 @@ static void convert_i444_to_uyvy(uint8_t *input[], uint32_t in_linesize[], uint3
 
 typedef struct {
 	obs_output_t *output;
-	const char *ndi_name;
-	const char *ndi_groups;
+	char *ndi_name;
+	char *ndi_groups;
 	bool uses_video;
 	bool uses_audio;
 
@@ -73,6 +73,7 @@ typedef struct {
 	SenderInfo *ndi_sender_info;
 	std::shared_ptr<ChangeNotifier> ndi_sender_change_notifier;
 	// Each is held for a whole send. To change the sender, take both, video first.
+	// Frame callbacks only try them: OBS's threads must not wait for a sender to change.
 	pthread_mutex_t ndi_sender_video_mutex;
 	pthread_mutex_t ndi_sender_audio_mutex;
 
@@ -173,19 +174,13 @@ static void ndi_output_close_sender(ndi_output_t *o)
 	o->audio_samplerate = 0;
 }
 
-bool ndi_output_start(void *data)
+// Creates the NDI sender from the current settings and the OBS formats.
+// Call with both sender mutexes held, and close the sender if this fails.
+static bool ndi_output_open_sender(ndi_output_t *o)
 {
-	auto o = (ndi_output_t *)data;
 	auto name = o->ndi_name;
 	auto groups = o->ndi_groups;
-	obs_log(LOG_DEBUG, "+ndi_output_start(name='%s', groups='%s', ...)", name, groups);
-	if (o->started) {
-		obs_log(LOG_INFO, "NDI Output already started: '%s'", name);
-		obs_log(LOG_DEBUG, "-ndi_output_start(name='%s', groups='%s', ...)", name, groups);
-		return false;
-	}
 
-	uint32_t flags = 0;
 	video_t *video = obs_output_video(o->output);
 	audio_t *audio = obs_output_audio(o->output);
 	obs_output_set_last_error(o->output, "");
@@ -193,7 +188,6 @@ bool ndi_output_start(void *data)
 	if (!video && !audio) {
 		obs_log(LOG_WARNING, "WARN-413 - NDI Output could not start. No Audio/Video data available. ('%s')",
 			name);
-		obs_log(LOG_DEBUG, "'%s'('%s') ndi_output_start: no video nor audio available", name, groups);
 		return false;
 	}
 
@@ -233,7 +227,6 @@ bool ndi_output_start(void *data)
 		default:
 			obs_log(LOG_ERROR, "ERR-410 - NDI Output cannot start : Unsupported pixel format %d. ('%s')",
 				format, name);
-			obs_log(LOG_DEBUG, "-ndi_output_start(name='%s', groups='%s', ...)", name, groups);
 			auto error_string = obs_module_text("NDIPlugin.OutputSettings.LastError") +
 					    video_to_color_format_map.at(format);
 			obs_output_set_last_error(o->output, error_string.c_str());
@@ -243,13 +236,11 @@ bool ndi_output_start(void *data)
 		o->frame_width = width;
 		o->frame_height = height;
 		o->video_framerate = video_output_get_frame_rate(video);
-		flags |= OBS_OUTPUT_VIDEO;
 	}
 
 	if (o->uses_audio && audio) {
 		o->audio_samplerate = audio_output_get_sample_rate(audio);
 		o->audio_channels = audio_output_get_channels(audio);
-		flags |= OBS_OUTPUT_AUDIO;
 	}
 
 	NDIlib_send_create_t send_desc{};
@@ -261,32 +252,44 @@ bool ndi_output_start(void *data)
 	send_desc.clock_video = false;
 	send_desc.clock_audio = false;
 
+	o->ndi_sender = ndiLib->send_create(&send_desc);
+	if (!o->ndi_sender) {
+		obs_log(LOG_WARNING, "WARN-416 - NDI Sender initialisation failed. '%s'", name);
+		return false;
+	}
+
+	o->ndi_sender_change_notifier = ChangeNotifier::createShared([ndi_name = std::string(name)]() {
+		obs_log(LOG_DEBUG, "NDI Output status changed - '%s'", ndi_name.c_str());
+		// Notify any Qt UI/listeners that the configuration has changed so they can refresh.
+		ConfigNotifier::instance();
+		emit ConfigNotifier::instance() -> configChanged();
+	});
+	o->ndi_sender_info = network_monitor->registerSender(o->ndi_sender, obs_output_get_name(o->output));
+	o->ndi_sender_info->set_ndi_name(name);
+	o->ndi_sender_info->registerChangeNotifier(o->ndi_sender_change_notifier, "ndi-output");
+	return true;
+}
+
+bool ndi_output_start(void *data)
+{
+	auto o = (ndi_output_t *)data;
+	auto name = o->ndi_name;
+	auto groups = o->ndi_groups;
+	obs_log(LOG_DEBUG, "+ndi_output_start(name='%s', groups='%s', ...)", name, groups);
+	if (o->started) {
+		obs_log(LOG_INFO, "NDI Output already started: '%s'", name);
+		obs_log(LOG_DEBUG, "-ndi_output_start(name='%s', groups='%s', ...)", name, groups);
+		return false;
+	}
+
 	pthread_mutex_lock(&o->ndi_sender_video_mutex);
 	pthread_mutex_lock(&o->ndi_sender_audio_mutex);
-	o->ndi_sender = ndiLib->send_create(&send_desc);
-
-	if (o->ndi_sender) {
-		o->started = obs_output_begin_data_capture(o->output, flags);
-		if (o->started) {
+	if (ndi_output_open_sender(o)) {
+		o->started = obs_output_begin_data_capture(o->output, 0);
+		if (o->started)
 			obs_log(LOG_INFO, "NDI Output started successfully. '%s'", name);
-			obs_log(LOG_DEBUG, "'%s' ndi_output_start: ndi output started", name);
-			o->ndi_sender_change_notifier = ChangeNotifier::createShared([ndi_name = std::string(name)]() {
-				obs_log(LOG_DEBUG, "NDI Output status changed - '%s'", ndi_name.c_str());
-				// Notify any Qt UI/listeners that the configuration has changed so they can refresh.
-				ConfigNotifier::instance();
-				emit ConfigNotifier::instance() -> configChanged();
-			});
-			o->ndi_sender_info =
-				network_monitor->registerSender(o->ndi_sender, obs_output_get_name(o->output));
-			o->ndi_sender_info->set_ndi_name(o->ndi_name);
-			o->ndi_sender_info->registerChangeNotifier(o->ndi_sender_change_notifier, "ndi-output");
-		} else {
+		else
 			obs_log(LOG_WARNING, "WARN-415 - NDI Sender data capture failed. '%s'", name);
-			obs_log(LOG_DEBUG, "'%s' ndi_output_start: data capture start failed", name);
-		}
-	} else {
-		obs_log(LOG_WARNING, "WARN-416 - NDI Sender initialisation failed. '%s'", name);
-		obs_log(LOG_DEBUG, "'%s' ndi_output_start: ndi sender init failed", name);
 	}
 	if (!o->started)
 		ndi_output_close_sender(o);
@@ -316,19 +319,31 @@ void ndi_output_update(void *data, obs_data_t *settings)
 	auto groups = obs_data_get_string(settings, "ndi_groups");
 	obs_log(LOG_DEBUG, "ndi_output_update(name='%s', groups='%s', ...)", name, groups);
 
-	// If the output is running, stop it so it can be recreated with the new settings.
-	bool ndi_output_running = o->started;
+	auto uses_video = obs_data_get_bool(settings, "uses_video");
+	auto uses_audio = obs_data_get_bool(settings, "uses_audio");
 
-	if (ndi_output_running) {
-		obs_log(LOG_DEBUG, "ndi_output_update: ndi_name/ndi_groups changed, stopping output to apply changes");
-		// Stop the output; timestamp argument not used here so pass0.
+	pthread_mutex_lock(&o->ndi_sender_video_mutex);
+	pthread_mutex_lock(&o->ndi_sender_audio_mutex);
+	// Replace only the NDI sender of a running output: OBS ends a capture on another
+	// thread, and refuses to start the output again until that is done.
+	bool replace_sender = o->started && (strcmp(o->ndi_name, name) != 0 || strcmp(o->ndi_groups, groups) != 0 ||
+					     o->uses_video != uses_video || o->uses_audio != uses_audio);
+	if (replace_sender)
+		ndi_output_close_sender(o);
+
+	// Own copies: OBS frees the strings of the settings when they change.
+	bfree(o->ndi_name);
+	bfree(o->ndi_groups);
+	o->ndi_name = bstrdup(name);
+	o->ndi_groups = bstrdup(groups);
+	o->uses_video = uses_video;
+	o->uses_audio = uses_audio;
+
+	bool failed = replace_sender && !ndi_output_open_sender(o);
+	pthread_mutex_unlock(&o->ndi_sender_audio_mutex);
+	pthread_mutex_unlock(&o->ndi_sender_video_mutex);
+	if (failed)
 		ndi_output_stop(o, 0);
-	}
-
-	o->ndi_name = name;
-	o->ndi_groups = groups;
-	o->uses_video = obs_data_get_bool(settings, "uses_video");
-	o->uses_audio = obs_data_get_bool(settings, "uses_audio");
 
 	auto outputName = obs_output_get_name(o->output);
 	if (outputName && std::strcmp(outputName, "NDI Main Output") == 0) {
@@ -348,9 +363,6 @@ void ndi_output_update(void *data, obs_data_t *settings)
 		config->Save();
 	}
 
-	if (ndi_output_running && !o->started)
-		ndi_output_start(o);
-
 	obs_log(LOG_INFO, "NDI Output Updated. '%s'", name);
 	obs_log(LOG_DEBUG, "ndi_output_update(name='%s', groups='%s', uses_video='%s', uses_audio='%s')", name, groups,
 		o->uses_video ? "true" : "false", o->uses_audio ? "true" : "false");
@@ -359,9 +371,7 @@ void ndi_output_update(void *data, obs_data_t *settings)
 void ndi_output_stop(void *data, uint64_t)
 {
 	auto o = (ndi_output_t *)data;
-	auto name = o->ndi_name;
-	auto groups = o->ndi_groups;
-	obs_log(LOG_DEBUG, "+ndi_output_stop(name='%s', groups='%s', ...)", name, groups);
+	obs_log(LOG_DEBUG, "+ndi_output_stop(name='%s', groups='%s', ...)", o->ndi_name, o->ndi_groups);
 	if (o->started) {
 		o->started = false;
 
@@ -374,10 +384,10 @@ void ndi_output_stop(void *data, uint64_t)
 		pthread_mutex_unlock(&o->ndi_sender_audio_mutex);
 		pthread_mutex_unlock(&o->ndi_sender_video_mutex);
 
-		obs_log(LOG_INFO, "NDI Output Stopped. '%s'", name);
+		obs_log(LOG_INFO, "NDI Output Stopped. '%s'", o->ndi_name);
 	}
 
-	obs_log(LOG_DEBUG, "-ndi_output_stop(name='%s', groups='%s', ...)", name, groups);
+	obs_log(LOG_DEBUG, "-ndi_output_stop(name='%s', groups='%s', ...)", o->ndi_name, o->ndi_groups);
 }
 
 void ndi_output_destroy(void *data)
@@ -397,6 +407,8 @@ void ndi_output_destroy(void *data)
 		o->audio_conv_buffer = nullptr;
 	}
 	obs_log(LOG_DEBUG, "-ndi_output_destroy(name='%s', groups='%s', ...)", name, groups);
+	bfree(o->ndi_name);
+	bfree(o->ndi_groups);
 	bfree(o);
 }
 
@@ -409,7 +421,8 @@ void ndi_output_rawvideo(void *data, video_data *frame)
 	if (!o->started || !o->frame_width || !o->frame_height)
 		return;
 
-	pthread_mutex_lock(&o->ndi_sender_video_mutex);
+	if (pthread_mutex_trylock(&o->ndi_sender_video_mutex) != 0)
+		return;
 	if (!o->ndi_sender) {
 		pthread_mutex_unlock(&o->ndi_sender_video_mutex);
 		return;
@@ -466,7 +479,8 @@ void ndi_output_rawaudio(void *data, audio_data *frame)
 	if (!o->started || !o->audio_samplerate || !o->audio_channels)
 		return;
 
-	pthread_mutex_lock(&o->ndi_sender_audio_mutex);
+	if (pthread_mutex_trylock(&o->ndi_sender_audio_mutex) != 0)
+		return;
 	if (!o->ndi_sender) {
 		pthread_mutex_unlock(&o->ndi_sender_audio_mutex);
 		return;
