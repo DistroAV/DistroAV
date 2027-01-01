@@ -742,8 +742,7 @@ void OutputSettings::refreshUI(bool reloadFields)
 			ui->canvasOutputCanvas->setItemData(index, item.name, CanvasNameRole);
 		}
 	}
-	ui->canvasOutputCanvas->setCurrentIndex(
-		std::max(0, ui->canvasOutputCanvas->findData(canvasUuid, CanvasUuidRole)));
+	ui->canvasOutputCanvas->setCurrentIndex(qMax(0, ui->canvasOutputCanvas->findData(canvasUuid, CanvasUuidRole)));
 
 	auto canvasLastError = canvas_output_last_error();
 	ui->canvasOutputLastError->setText(canvasLastError);
