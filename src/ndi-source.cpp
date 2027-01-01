@@ -1272,9 +1272,11 @@ void ndi_source_update(void *data, obs_data_t *settings)
 			s->config.ndi_source_name);
 		if (s->running) {
 			//
-			// Thread is running; notify it if it needs to reset the NDI receiver
+			// Thread is running; notify it if it needs to reset the NDI receiver.
+			// Never clear the flag here: the thread may not have handled an earlier request yet.
 			//
-			s->config.reset_ndi_receiver = reset_ndi_receiver;
+			if (reset_ndi_receiver)
+				s->config.reset_ndi_receiver = true;
 		} else {
 			//
 			// Thread is not running; start it if either:
