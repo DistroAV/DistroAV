@@ -84,7 +84,8 @@ typedef struct {
 	size_t audio_channels;
 	uint32_t audio_samplerate;
 
-	uint8_t *conv_buffer;
+	uint8_t *conv_buffer; // Two frames: NDI can still be reading the last one sent
+	bool conv_second_half;
 	uint32_t conv_linesize;
 	uyvy_conv_function conv_function;
 
@@ -431,8 +432,12 @@ void ndi_output_rawvideo(void *data, video_data *frame)
 	video_frame.FourCC = o->frame_fourcc;
 
 	if (video_frame.FourCC == NDIlib_FourCC_type_UYVY) {
-		o->conv_function(frame->data, frame->linesize, 0, height, o->conv_buffer, o->conv_linesize);
-		video_frame.p_data = o->conv_buffer;
+		uint8_t *output = o->conv_buffer;
+		if (o->conv_second_half)
+			output += (size_t)height * (size_t)o->conv_linesize;
+		o->conv_second_half = !o->conv_second_half;
+		o->conv_function(frame->data, frame->linesize, 0, height, output, o->conv_linesize);
+		video_frame.p_data = output;
 		video_frame.line_stride_in_bytes = o->conv_linesize;
 	} else {
 		video_frame.p_data = frame->data[0];
