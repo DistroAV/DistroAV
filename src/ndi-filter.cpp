@@ -215,8 +215,6 @@ void ndi_filter_raw_video(void *data, video_data *frame)
 		return;
 	}
 
-	pthread_mutex_unlock(&f->ndi_sender_video_mutex);
-
 	NDIlib_video_frame_v2_t video_frame = {0};
 
 	// Only fill out the data if we have a valid frame
@@ -236,7 +234,6 @@ void ndi_filter_raw_video(void *data, video_data *frame)
 		video_frame.line_stride_in_bytes = frame->linesize[0];
 	}
 
-	pthread_mutex_lock(&f->ndi_sender_video_mutex);
 	SYNC_DEBUG_LOG_VIDEO_TIME("NDI <- ndi_filter", obs_source_get_name(f->obs_source), video_frame.timestamp * 100,
 				  (uint8_t *)video_frame.p_data);
 
@@ -248,6 +245,20 @@ void ndi_filter_raw_video(void *data, video_data *frame)
 		f->sender_info->send_video_frame(t0, t1, t2, video_frame, frame);
 
 	pthread_mutex_unlock(&f->ndi_sender_video_mutex);
+}
+
+// Frames are sent asynchronously, so NDI may still be reading the last one: have it finish
+// before the frames are freed
+static void ndi_filter_close_video_output(ndi_filter_t *f)
+{
+	video_output_stop(f->video_output);
+
+	pthread_mutex_lock(&f->ndi_sender_video_mutex);
+	if (f->ndi_sender)
+		ndiLib->send_send_video_v2(f->ndi_sender, nullptr);
+	pthread_mutex_unlock(&f->ndi_sender_video_mutex);
+
+	video_output_close(f->video_output);
 }
 
 void ndi_filter_render_video(void *data, gs_effect_t *)
@@ -299,7 +310,7 @@ void ndi_filter_render_video(void *data, gs_effect_t *)
 		vi.range = VIDEO_RANGE_DEFAULT;
 		vi.name = obs_source_get_name(f->obs_source);
 
-		video_output_close(f->video_output);
+		ndi_filter_close_video_output(f);
 		video_output_open(&f->video_output, &vi);
 		video_output_connect(f->video_output, nullptr, ndi_filter_raw_video, f);
 
@@ -575,7 +586,7 @@ void ndi_filter_destroy(void *data)
 
 	ndi_filter_disconnect_rename_handlers(f);
 
-	video_output_close(f->video_output);
+	ndi_filter_close_video_output(f);
 
 	ndi_sender_destroy(f);
 
