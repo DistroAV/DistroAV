@@ -17,7 +17,7 @@ WINDOW = "OutputSettings"
 MENU_ENTRY = "DistroAV NDI Settings"
 MONITOR_WINDOW = "Network Monitor"
 APPLY, CLOSE = "buttonBox:Apply", "buttonBox:Close"
-DISCARD = "Discard edits && close"  # a button shows && as &
+DISCARD = "Discard && Close"  # a button shows && as &
 
 # A field of each kind, and another value for it
 EDITS = [
