@@ -145,6 +145,33 @@ static const std::map<video_format, std::string> video_to_color_format_map = {{V
 									      {VIDEO_FORMAT_P216, "P216"},
 									      {VIDEO_FORMAT_P416, "P416"}};
 
+// Call with both sender mutexes held.
+static void ndi_output_close_sender(ndi_output_t *o)
+{
+	if (o->ndi_sender) {
+		obs_log(LOG_DEBUG, "ndi_output_close_sender: +ndiLib->send_destroy(o->ndi_sender)");
+		o->ndi_sender_info = nullptr;
+		network_monitor->unregisterSender(o->ndi_sender);
+		o->ndi_sender_change_notifier.reset();
+
+		ndiLib->send_destroy(o->ndi_sender);
+		obs_log(LOG_DEBUG, "ndi_output_close_sender: -ndiLib->send_destroy(o->ndi_sender)");
+		o->ndi_sender = nullptr;
+	}
+
+	if (o->conv_buffer) {
+		delete[] o->conv_buffer;
+		o->conv_buffer = nullptr;
+		o->conv_function = nullptr;
+	}
+
+	o->frame_width = 0;
+	o->frame_height = 0;
+	o->video_framerate = 0.0;
+	o->audio_channels = 0;
+	o->audio_samplerate = 0;
+}
+
 bool ndi_output_start(void *data)
 {
 	auto o = (ndi_output_t *)data;
@@ -260,6 +287,8 @@ bool ndi_output_start(void *data)
 		obs_log(LOG_WARNING, "WARN-416 - NDI Sender initialisation failed. '%s'", name);
 		obs_log(LOG_DEBUG, "'%s' ndi_output_start: ndi sender init failed", name);
 	}
+	if (!o->started)
+		ndi_output_close_sender(o);
 
 	obs_log(LOG_DEBUG, "-ndi_output_start(name='%s', groups='%s'...)", name, groups);
 	pthread_mutex_unlock(&o->ndi_sender_audio_mutex);
@@ -340,28 +369,7 @@ void ndi_output_stop(void *data, uint64_t)
 
 		pthread_mutex_lock(&o->ndi_sender_video_mutex);
 		pthread_mutex_lock(&o->ndi_sender_audio_mutex);
-		if (o->ndi_sender) {
-			obs_log(LOG_DEBUG, "ndi_output_stop: +ndiLib->send_destroy(o->ndi_sender)");
-			o->ndi_sender_info = nullptr;
-			network_monitor->unregisterSender(o->ndi_sender);
-			o->ndi_sender_change_notifier.reset();
-
-			ndiLib->send_destroy(o->ndi_sender);
-			obs_log(LOG_DEBUG, "ndi_output_stop: -ndiLib->send_destroy(o->ndi_sender)");
-			o->ndi_sender = nullptr;
-		}
-
-		if (o->conv_buffer) {
-			delete[] o->conv_buffer;
-			o->conv_buffer = nullptr;
-			o->conv_function = nullptr;
-		}
-
-		o->frame_width = 0;
-		o->frame_height = 0;
-		o->video_framerate = 0.0;
-		o->audio_channels = 0;
-		o->audio_samplerate = 0;
+		ndi_output_close_sender(o);
 		pthread_mutex_unlock(&o->ndi_sender_audio_mutex);
 		pthread_mutex_unlock(&o->ndi_sender_video_mutex);
 
