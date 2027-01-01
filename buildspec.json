@@ -39,7 +39,7 @@
     },
     "name": "distroav",
     "displayName": "DistroAV",
-    "version": "6.2.3",
+    "version": "6.3.0-rc1",
     "website": "https://distroav.org",
     "author": "DistroAV",
     "email": "contact@distroav.org",
