@@ -579,9 +579,11 @@ void ndi_filter_destroy(void *data)
 
 	ndi_sender_destroy(f);
 
-	gs_stagesurface_unmap(f->stagesurface);
+	// OBS doesn't call this in the graphics context, and without it nothing is freed
+	obs_enter_graphics();
 	gs_stagesurface_destroy(f->stagesurface);
 	gs_texrender_destroy(f->texrender);
+	obs_leave_graphics();
 
 	if (f->audio_conv_buffer) {
 		obs_log(LOG_DEBUG, "ndi_filter_destroy: freeing %zu bytes", f->audio_conv_buffer_size);
