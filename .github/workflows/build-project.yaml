@@ -58,6 +58,16 @@ jobs:
           : Check Event Data ☑️
           if [[ "${RUNNER_DEBUG}" ]]; then set -x; fi
 
+          # The plugin reports the buildspec.json version, and the update server knows its hashes by release tag:
+          # with different values, every update check of the release is refused.
+          if [[ "${GITHUB_REF_TYPE}" == 'tag' && "${GITHUB_REF_NAME}" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-(rc|beta).*)?$ ]]; then
+            buildspec_version="$(jq -r '.version' buildspec.json)"
+            if [[ "${GITHUB_REF_NAME}" != "${buildspec_version}" ]]; then
+              echo "::error::Tag ${GITHUB_REF_NAME} does not match the buildspec.json version ${buildspec_version}."
+              exit 1
+            fi
+          fi
+
           case "${GITHUB_EVENT_NAME}" in
             pull_request)
               config_data=('codesign:false' 'notarize:false' 'package:false' 'config:RelWithDebInfo')

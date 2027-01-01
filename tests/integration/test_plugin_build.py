@@ -193,6 +193,7 @@ def test_the_versions_of_the_plugin_and_of_obs_are_read_from_its_log():
 
     assert plugin_log_version(log) == "6.2.1"
     assert obs_log_version(log) == "33.0.3"
+    assert plugin_log_version(log.replace("6.2.1", "6.3.0-rc1")) == "6.3.0-rc1"
     assert plugin_log_version("nothing") is None and obs_log_version("nothing") is None
 
 

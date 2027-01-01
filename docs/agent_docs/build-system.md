@@ -114,3 +114,14 @@ without persistent ACLs, remote temporary directories, or during debugging.
 version baked into `plugin-support.c.in` and the installers. Bump it in its own
 dedicated commit (e.g. "Update DistroAV version from 6.2.0 to 6.2.1"), separate
 from feature/fix work.
+
+A pre-release has a `-beta<N>` or `-rc<N>` suffix (`6.3.0-rc1`). The suffix is in
+the version that the plugin shows and reports, and in the file names; places that
+only accept numbers (CMake, macOS bundle and package, Windows binary version) get
+`6.3.0`, and the `.deb` gets `6.3.0~rc1` so that `6.3.0` upgrades it
+(`cmake/common/pluginversion.cmake`).
+
+The release tag must be the same as `version`; CI refuses the tag otherwise. So
+each beta or RC, and then the final release, needs its own version commit. Register
+the release hashes in the firebase repository before publishing any of them, or
+its update checks are refused.
