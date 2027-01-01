@@ -37,6 +37,7 @@
 #include <QPointer>
 #include <QPushButton>
 #include <QRegularExpression>
+#include <QShowEvent>
 #include <QStyle>
 #include <QToolButton>
 
@@ -107,11 +108,31 @@ OutputSettings::OutputSettings(QWidget *parent) : QDialog(parent), ui(new Ui::Ou
 	connect(ui->toolButtonAutoCheckForUpdates, &QToolButton::toggled, this, updateAutoUpdateState);
 	updateAutoUpdateState(ui->toolButtonAutoCheckForUpdates->isChecked());
 
-	connect(ui->buttonBox, SIGNAL(accepted()), this, SLOT(onFormAccepted()));
+	// Qt orders the buttons differently on each OS. Use the Windows order (0) everywhere: Apply at the far right.
+	// Without ensurePolished() first, the order is ignored when OBS has a theme stylesheet.
+	ui->buttonBox->ensurePolished();
+	ui->buttonBox->setStyleSheet("QDialogButtonBox { button-layout: 0; }");
 
-	// Add an Apply button that applies changes but keeps the dialog open.
-	QAbstractButton *applyButton = ui->buttonBox->addButton(QDialogButtonBox::Apply);
-	connect(applyButton, &QAbstractButton::clicked, this, &OutputSettings::onFormAccepted);
+	// Apply saves and keeps the dialog open; Close only closes it.
+	QPushButton *applyButton = ui->buttonBox->button(QDialogButtonBox::Apply);
+	connect(applyButton, &QPushButton::clicked, this, &OutputSettings::onFormAccepted);
+	// Enter must apply. Without an explicit default, Qt could pick Close and the edits would be lost.
+	applyButton->setDefault(true);
+	auto *closeButton = ui->buttonBox->button(QDialogButtonBox::Close);
+	closeButton->setAutoDefault(false);
+	closeText = closeButton->text();
+
+	// Both buttons show whether there are unsaved edits.
+	for (auto *field : {ui->mainOutputName, ui->mainOutputGroups, ui->previewOutputName, ui->previewOutputGroups,
+			    ui->canvasOutputName, ui->canvasOutputGroups})
+		connect(field, &QLineEdit::textChanged, this, &OutputSettings::updateButtons);
+	for (auto *field : {ui->mainOutputGroupBox, ui->previewOutputGroupBox, ui->canvasOutputGroupBox})
+		connect(field, &QGroupBox::toggled, this, &OutputSettings::updateButtons);
+	for (auto *field : std::initializer_list<QAbstractButton *>{ui->tallyProgramCheckBox, ui->tallyPreviewCheckBox,
+								    ui->toolButtonAutoCheckForUpdates})
+		connect(field, &QAbstractButton::toggled, this, &OutputSettings::updateButtons);
+	for (auto *field : {ui->canvasOutputCanvas, ui->canvasOutputAudioTrack})
+		connect(field, &QComboBox::currentIndexChanged, this, &OutputSettings::updateButtons);
 
 	// Listen for external config changes so the dialog can update while visible.
 	connect(ConfigNotifier::instance(), &ConfigNotifier::configChanged, this, &OutputSettings::onConfigChanged);
@@ -179,12 +200,7 @@ OutputSettings::OutputSettings(QWidget *parent) : QDialog(parent), ui(new Ui::Ou
 			    : QTStr(ndiVersionCheckResult ? "NDIPlugin.OutputSettings.Status.MeetsMinimum"
 							  : "NDIPlugin.OutputSettings.Status.BelowMinimum"));
 
-	auto *networkMonitorButton = new QPushButton(tr("Network Monitor"), this);
-	networkMonitorButton->setSizePolicy(QSizePolicy::Minimum, QSizePolicy::Fixed);
-	networkMonitorButton->adjustSize();
-	networkMonitorButton->setFixedWidth(networkMonitorButton->sizeHint().width());
-	ui->horizontalLayoutFooter->insertWidget(0, networkMonitorButton);
-	connect(networkMonitorButton, &QPushButton::clicked, this, []() { open_network_monitor_dialog(); });
+	connect(ui->pushButtonNetworkMonitor, &QPushButton::clicked, this, []() { open_network_monitor_dialog(); });
 
 	// DistroAV Section Logic
 	// Check For Update Button
@@ -515,11 +531,16 @@ void OutputSettings::onFormAccepted()
 	} else {
 		canvas_output_stop();
 	}
+
+	// After Apply the dialog is still open: show what was saved and any output error.
+	if (isVisible())
+		refreshUI();
 }
 
-void OutputSettings::showEvent(QShowEvent *)
+void OutputSettings::showEvent(QShowEvent *event)
 {
-	refreshUI();
+	// A spontaneous event is the window system restoring the window (ex: after minimizing), not a new opening.
+	refreshUI(!event->spontaneous());
 }
 
 void OutputSettings::toggleShowHide()
@@ -533,12 +554,59 @@ void OutputSettings::onConfigChanged()
 	if (!isVisible())
 		return;
 
-	refreshUI();
+	// This also runs for background events (NDI sources coming and going, output status changes).
+	refreshUI(false);
 }
 
-void OutputSettings::refreshUI()
+// The value a field shows now, comparable to the one in savedValues.
+QVariant OutputSettings::fieldValue(QWidget *field) const
+{
+	if (field == ui->canvasOutputCanvas)
+		return ui->canvasOutputCanvas->currentData(CanvasUuidRole).toString();
+	if (auto *comboBox = qobject_cast<QComboBox *>(field))
+		return comboBox->currentIndex();
+	if (auto *lineEdit = qobject_cast<QLineEdit *>(field))
+		return lineEdit->text();
+	if (auto *groupBox = qobject_cast<QGroupBox *>(field))
+		return groupBox->isChecked();
+	if (auto *button = qobject_cast<QAbstractButton *>(field))
+		return button->isChecked();
+	return {};
+}
+
+void OutputSettings::updateButtons()
+{
+	bool edited = false;
+	for (auto it = savedValues.cbegin(); it != savedValues.cend() && !edited; ++it)
+		edited = fieldValue(it.key()) != it.value();
+
+	ui->buttonBox->button(QDialogButtonBox::Apply)->setEnabled(edited);
+	// In a button text, a single & would mark a shortcut key.
+	ui->buttonBox->button(QDialogButtonBox::Close)
+		->setText(edited ? QTStr("NDIPlugin.OutputSettings.DiscardAndClose").replace("&", "&&") : closeText);
+}
+
+// Records the saved value of a field. Returns true if the field must now be set to it.
+bool OutputSettings::updateField(QWidget *field, const QVariant &saved, bool reload)
+{
+	const auto shown = fieldValue(field);
+	const auto previous = savedValues.constFind(field);
+	const bool edited = previous != savedValues.constEnd() && *previous != shown;
+	savedValues.insert(field, saved);
+	return (reload || !edited) && shown != saved;
+}
+
+void OutputSettings::refreshUI(bool reloadFields)
 {
 	auto config = Config::Current();
+	auto setText = [this, reloadFields](QLineEdit *field, const QString &saved) {
+		if (updateField(field, saved, reloadFields))
+			field->setText(saved);
+	};
+	auto setChecked = [this, reloadFields](auto *field, bool saved) {
+		if (updateField(field, saved, reloadFields))
+			field->setChecked(saved);
+	};
 	// S/D/R indicators: green = yes, red = no, grey = unknown (Network Monitor off).
 	const bool monitorOn = network_monitor && network_monitor->isEnabled();
 	auto applyIndicator = [this, monitorOn](QLabel *label, bool yes) {
@@ -567,9 +635,9 @@ void OutputSettings::refreshUI()
 		config->Save();
 	}
 
-	ui->mainOutputGroupBox->setChecked(config->OutputEnabled);
-	ui->mainOutputName->setText(config->OutputName);
-	ui->mainOutputGroups->setText(config->OutputGroups);
+	setChecked(ui->mainOutputGroupBox, config->OutputEnabled);
+	setText(ui->mainOutputName, config->OutputName);
+	setText(ui->mainOutputGroups, config->OutputGroups);
 	auto mainSendInfo = network_monitor->getSenderInfo("NDI Main Output");
 	applyIndicator(ui->mainOutputSending, mainSendInfo != nullptr);
 	applyIndicator(ui->mainOutputDiscoverable, mainSendInfo && mainSendInfo->is_discoverable());
@@ -592,20 +660,20 @@ void OutputSettings::refreshUI()
 		config->Save();
 	}
 
-	ui->previewOutputGroupBox->setChecked(config->PreviewOutputEnabled);
-	ui->previewOutputName->setText(config->PreviewOutputName);
-	ui->previewOutputGroups->setText(config->PreviewOutputGroups);
+	setChecked(ui->previewOutputGroupBox, config->PreviewOutputEnabled);
+	setText(ui->previewOutputName, config->PreviewOutputName);
+	setText(ui->previewOutputGroups, config->PreviewOutputGroups);
 	auto previewSendInfo = network_monitor->getSenderInfo("NDI Preview Output");
 	applyIndicator(ui->previewOutputSending, previewSendInfo != nullptr);
 	applyIndicator(ui->previewOutputDiscoverable, previewSendInfo && previewSendInfo->is_discoverable());
 	applyIndicator(ui->previewOutputReceiving, previewSendInfo && previewSendInfo->get_receivers() > 0);
 
-	ui->canvasOutputGroupBox->setChecked(config->CanvasOutputEnabled);
-	ui->canvasOutputName->setText(config->CanvasOutputName);
-	ui->canvasOutputGroups->setText(config->CanvasOutputGroups);
+	setChecked(ui->canvasOutputGroupBox, config->CanvasOutputEnabled);
+	setText(ui->canvasOutputName, config->CanvasOutputName);
+	setText(ui->canvasOutputGroups, config->CanvasOutputGroups);
 
 	// Audio tracks 1-6, labelled with the track names from the OBS profile (Settings > Output > Audio)
-	ui->canvasOutputAudioTrack->clear();
+	QStringList trackLabels;
 	auto profileConfig = obs_frontend_get_profile_config();
 	for (int track = 1; track <= MAX_AUDIO_MIXES; track++) {
 		auto label = QTStr("NDIPlugin.OutputSettings.Canvas.AudioTrack.Item").arg(track);
@@ -615,27 +683,70 @@ void OutputSettings::refreshUI()
 		if (trackName && *trackName) {
 			label += QString(" (%1)").arg(QString::fromUtf8(trackName));
 		}
-		ui->canvasOutputAudioTrack->addItem(label);
+		trackLabels.append(label);
 	}
-	ui->canvasOutputAudioTrack->setCurrentIndex(std::clamp(config->CanvasOutputAudioTrack, 1, MAX_AUDIO_MIXES) - 1);
+	auto trackIndex = ui->canvasOutputAudioTrack->currentIndex();
+	const auto savedTrackIndex = std::clamp(config->CanvasOutputAudioTrack, 1, MAX_AUDIO_MIXES) - 1;
+	if (updateField(ui->canvasOutputAudioTrack, savedTrackIndex, reloadFields))
+		trackIndex = savedTrackIndex;
+	QStringList shownTrackLabels;
+	for (int i = 0; i < ui->canvasOutputAudioTrack->count(); i++)
+		shownTrackLabels.append(ui->canvasOutputAudioTrack->itemText(i));
+	// Rebuilding the list closes it if the user has it open, so only do it when needed.
+	if (shownTrackLabels != trackLabels) {
+		ui->canvasOutputAudioTrack->clear();
+		ui->canvasOutputAudioTrack->addItems(trackLabels);
+	}
+	ui->canvasOutputAudioTrack->setCurrentIndex(trackIndex);
 
-	ui->canvasOutputCanvas->clear();
-	for (const auto &canvas : canvas_output_list_canvases()) {
-		ui->canvasOutputCanvas->addItem(canvas.first);
-		auto index = ui->canvasOutputCanvas->count() - 1;
-		ui->canvasOutputCanvas->setItemData(index, canvas.second, CanvasUuidRole);
-		ui->canvasOutputCanvas->setItemData(index, canvas.first, CanvasNameRole);
+	struct CanvasItem {
+		QString text, uuid, name;
+		bool operator==(const CanvasItem &other) const
+		{
+			return text == other.text && uuid == other.uuid && name == other.name;
+		}
+	};
+	QList<CanvasItem> canvasItems;
+	for (const auto &canvas : canvas_output_list_canvases())
+		canvasItems.append({canvas.first, canvas.second, canvas.first});
+
+	auto canvasUuid = ui->canvasOutputCanvas->currentData(CanvasUuidRole).toString();
+	const auto canvasName = ui->canvasOutputCanvas->currentData(CanvasNameRole).toString();
+	// With no canvas saved, the first one is shown.
+	const auto savedCanvasUuid = config->CanvasOutputCanvasUuid.isEmpty() && !canvasItems.isEmpty()
+					     ? canvasItems.first().uuid
+					     : config->CanvasOutputCanvasUuid;
+	// Keep a selection even if the canvas does not exist right now (ex: different scene collection)
+	auto addIfMissing = [&canvasItems](const QString &uuid, const QString &name) {
+		const bool listed = std::any_of(canvasItems.cbegin(), canvasItems.cend(),
+						[&uuid](const CanvasItem &item) { return item.uuid == uuid; });
+		if (!uuid.isEmpty() && !listed) {
+			canvasItems.append({QString("%1 %2").arg(name, Str("NDIPlugin.OutputSettings.Canvas.Missing")),
+					    uuid, name});
+		}
+	};
+	addIfMissing(savedCanvasUuid, config->CanvasOutputCanvasName);
+	if (updateField(ui->canvasOutputCanvas, savedCanvasUuid, reloadFields))
+		canvasUuid = savedCanvasUuid;
+	else
+		addIfMissing(canvasUuid, canvasName);
+
+	QList<CanvasItem> shownCanvasItems;
+	for (int i = 0; i < ui->canvasOutputCanvas->count(); i++) {
+		shownCanvasItems.append({ui->canvasOutputCanvas->itemText(i),
+					 ui->canvasOutputCanvas->itemData(i, CanvasUuidRole).toString(),
+					 ui->canvasOutputCanvas->itemData(i, CanvasNameRole).toString()});
 	}
-	auto canvasIndex = ui->canvasOutputCanvas->findData(config->CanvasOutputCanvasUuid, CanvasUuidRole);
-	if (canvasIndex < 0 && !config->CanvasOutputCanvasUuid.isEmpty()) {
-		// Keep the saved selection even if the canvas does not exist right now (ex: different scene collection)
-		ui->canvasOutputCanvas->addItem(QString("%1 %2").arg(config->CanvasOutputCanvasName,
-								     Str("NDIPlugin.OutputSettings.Canvas.Missing")));
-		canvasIndex = ui->canvasOutputCanvas->count() - 1;
-		ui->canvasOutputCanvas->setItemData(canvasIndex, config->CanvasOutputCanvasUuid, CanvasUuidRole);
-		ui->canvasOutputCanvas->setItemData(canvasIndex, config->CanvasOutputCanvasName, CanvasNameRole);
+	if (shownCanvasItems != canvasItems) {
+		ui->canvasOutputCanvas->clear();
+		for (const auto &item : canvasItems) {
+			ui->canvasOutputCanvas->addItem(item.text);
+			const auto index = ui->canvasOutputCanvas->count() - 1;
+			ui->canvasOutputCanvas->setItemData(index, item.uuid, CanvasUuidRole);
+			ui->canvasOutputCanvas->setItemData(index, item.name, CanvasNameRole);
+		}
 	}
-	ui->canvasOutputCanvas->setCurrentIndex(canvasIndex < 0 ? 0 : canvasIndex);
+	ui->canvasOutputCanvas->setCurrentIndex(qMax(0, ui->canvasOutputCanvas->findData(canvasUuid, CanvasUuidRole)));
 
 	auto canvasLastError = canvas_output_last_error();
 	ui->canvasOutputLastError->setText(canvasLastError);
@@ -645,8 +756,10 @@ void OutputSettings::refreshUI()
 		ui->canvasOutputLastError->setFixedHeight(ui->canvasOutputLastError->sizeHint().height());
 	}
 
-	ui->tallyProgramCheckBox->setChecked(config->TallyProgramEnabled);
-	ui->tallyPreviewCheckBox->setChecked(config->TallyPreviewEnabled);
+	setChecked(ui->tallyProgramCheckBox, config->TallyProgramEnabled);
+	setChecked(ui->tallyPreviewCheckBox, config->TallyPreviewEnabled);
 
-	ui->toolButtonAutoCheckForUpdates->setChecked(config->AutoCheckForUpdates());
+	setChecked(ui->toolButtonAutoCheckForUpdates, config->AutoCheckForUpdates());
+
+	updateButtons();
 }

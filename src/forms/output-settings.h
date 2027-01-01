@@ -19,6 +19,9 @@
 
 #include "ui_output-settings.h"
 
+#include <QHash>
+#include <QVariant>
+
 class OutputSettings : public QDialog {
 	Q_OBJECT
 public:
@@ -32,8 +35,15 @@ private slots:
 	void onConfigChanged();
 
 private:
-	void refreshUI();
+	// With reloadFields false, fields holding an edit that is not saved yet are left alone.
+	void refreshUI(bool reloadFields = true);
+	QVariant fieldValue(QWidget *field) const;
+	bool updateField(QWidget *field, const QVariant &saved, bool reload);
+	void updateButtons();
 
 private:
 	std::unique_ptr<Ui::OutputSettings> ui;
+	// The saved value each field was last given; a field showing anything else has been edited.
+	QHash<QWidget *, QVariant> savedValues;
+	QString closeText;
 };
