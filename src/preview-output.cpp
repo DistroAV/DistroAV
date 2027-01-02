@@ -62,6 +62,14 @@ void on_preview_output_stopped(void *, calldata_t *)
 	obs_log(LOG_DEBUG, "-on_preview_output_stopped()");
 }
 
+// OBS frees the video that an output was created with when its video settings change.
+static void on_preview_output_video_reset(void *, calldata_t *)
+{
+	// Its own video queue, when there is one, is not freed by OBS
+	if (!context.video_queue)
+		obs_output_set_media(context.output, obs_get_video(), obs_get_audio());
+}
+
 void preview_output_stop()
 {
 	obs_log(LOG_DEBUG, "+preview_output_stop()");
@@ -84,6 +92,8 @@ void preview_output_stop()
 
 		video_output_close(context.video_queue);
 		audio_output_close(context.dummy_audio_queue);
+		context.video_queue = nullptr;
+		obs_output_set_media(context.output, obs_get_video(), obs_get_audio());
 
 		obs_log(LOG_DEBUG, "preview_output_stop: successfully stopped NDI preview output '%s'",
 			QT_TO_UTF8(context.ndi_name));
@@ -189,6 +199,8 @@ void preview_output_close()
 			QT_TO_UTF8(context.ndi_name));
 
 		// Stop handling "remote" start/stop events (ex: from obs-websocket)
+		signal_handler_disconnect(obs_get_signal_handler(), "video_reset", on_preview_output_video_reset,
+					  nullptr);
 		auto sh = obs_output_get_signal_handler(context.output);
 		signal_handler_disconnect(sh, "start", //
 					  on_preview_output_started, nullptr);
@@ -244,6 +256,7 @@ void preview_output_init()
 		auto sh = obs_output_get_signal_handler(context.output);
 		signal_handler_connect(sh, "start", on_preview_output_started, nullptr);
 		signal_handler_connect(sh, "stop", on_preview_output_stopped, nullptr);
+		signal_handler_connect(obs_get_signal_handler(), "video_reset", on_preview_output_video_reset, nullptr);
 
 		context.ndi_name = output_name;
 		context.ndi_groups = output_groups;

@@ -61,6 +61,12 @@ static void on_canvas_output_stopped(void *, calldata_t *)
 	obs_log(LOG_INFO, "NDI Canvas Output stopped");
 }
 
+// OBS replaces the video of a canvas when the video settings of OBS or of the canvas change.
+static void on_canvas_video_reset(void *, calldata_t *)
+{
+	obs_output_set_media(context.output, obs_canvas_get_video(context.canvas), obs_get_audio());
+}
+
 static void on_canvas_removed(void *, calldata_t *)
 {
 	obs_log(LOG_DEBUG, "+on_canvas_removed()");
@@ -214,6 +220,9 @@ void canvas_output_close()
 		obs_log(LOG_DEBUG, "canvas_output_close: releasing NDI Canvas Output '%s'",
 			QT_TO_UTF8(context.ndi_name));
 
+		signal_handler_disconnect(obs_canvas_get_signal_handler(context.canvas), "video_reset",
+					  on_canvas_video_reset, nullptr);
+
 		// Stop handling "remote" start/stop events (ex: from obs-websocket)
 		auto sh = obs_output_get_signal_handler(context.output);
 		signal_handler_disconnect(sh, "start", //
@@ -301,6 +310,8 @@ void canvas_output_init()
 		// Hold the canvas for as long as the output exists
 		context.canvas = canvas;
 		signal_handler_connect(obs_canvas_get_signal_handler(canvas), "remove", on_canvas_removed, nullptr);
+		signal_handler_connect(obs_canvas_get_signal_handler(canvas), "video_reset", on_canvas_video_reset,
+				       nullptr);
 
 		// Start handling "remote" start/stop events (ex: from obs-websocket)
 		auto sh = obs_output_get_signal_handler(context.output);
