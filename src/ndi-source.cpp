@@ -527,7 +527,8 @@ void *ndi_source_thread(void *data)
 	auto obs_source_name = obs_source_get_name(s->obs_source);
 	obs_log(LOG_DEBUG, "'%s' +ndi_source_thread(…)", obs_source_name);
 
-	auto config = Config::Current();
+	// Don't reload the config outside the UI thread: the settings dialog may be editing it
+	auto config = Config::Current(false);
 	NDIlib_tally_t tally;
 
 	obs_source_audio obs_audio_frame = {};
@@ -1067,14 +1068,15 @@ int safe_strcmp(const char *str1, const char *str2)
 	return strcmp(str1, str2);
 }
 
+// These run on any thread, so they must not reload the config: the settings dialog may be editing it
 bool tally_on_preview(obs_source_t *source)
 {
-	return (Config::Current())->TallyPreviewEnabled && obs_source_showing(source) && !obs_source_active(source);
+	return Config::Current(false)->TallyPreviewEnabled && obs_source_showing(source) && !obs_source_active(source);
 }
 
 bool tally_on_program(obs_source_t *source)
 {
-	return (Config::Current())->TallyProgramEnabled && obs_source_active(source);
+	return Config::Current(false)->TallyProgramEnabled && obs_source_active(source);
 }
 
 void ndi_source_update(void *data, obs_data_t *settings)
