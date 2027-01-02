@@ -85,6 +85,7 @@ typedef struct ndi_source_config_t {
 	//
 	// Changes that require the NDI receiver to be reset:
 	//
+	// Both names are guarded by ndi_source_t::name_mutex
 	char *ndi_receiver_name;
 	char *ndi_source_name;
 	int bandwidth;
@@ -107,6 +108,9 @@ typedef struct ndi_source_config_t {
 typedef struct ndi_source_t {
 	obs_source_t *obs_source;
 	ndi_source_config_t config;
+	// Guards the names in config, which are freed when they change while the receiver thread may want them.
+	// Not taken per frame: only to change a name, and to copy both when the receiver is reset.
+	pthread_mutex_t name_mutex;
 	ReceiverInfo *ndi_receiver_info;
 	std::shared_ptr<ChangeNotifier> change_notifier;
 	// This is used to determine whether to update the NDI source list in the property dialog, or when the receiver status changes.
@@ -533,6 +537,10 @@ void *ndi_source_thread(void *data)
 	obs_source_audio obs_audio_frame = {};
 	obs_source_frame obs_video_frame = {};
 
+	// The thread's own copies of the names: recv_desc points to them
+	std::string ndi_receiver_name;
+	std::string ndi_source_name;
+
 	NDIlib_recv_create_v3_t recv_desc;
 	recv_desc.allow_video_fields = true;
 
@@ -587,10 +595,15 @@ void *ndi_source_thread(void *data)
 			// If config.ndi_receiver_name changed, then so did obs_source_name
 			obs_source_name = obs_source_get_name(s->obs_source);
 
+			pthread_mutex_lock(&s->name_mutex);
+			ndi_receiver_name = s->config.ndi_receiver_name ? s->config.ndi_receiver_name : "";
+			ndi_source_name = s->config.ndi_source_name ? s->config.ndi_source_name : "";
+			pthread_mutex_unlock(&s->name_mutex);
+
 			//
 			// Update recv_desc.p_ndi_recv_name
 			//
-			recv_desc.p_ndi_recv_name = s->config.ndi_receiver_name;
+			recv_desc.p_ndi_recv_name = ndi_receiver_name.c_str();
 			obs_log(LOG_DEBUG,
 				"'%s' ndi_source_thread: reset_ndi_receiver; Setting recv_desc.p_ndi_recv_name='%s'",
 				obs_source_name, //
@@ -599,7 +612,7 @@ void *ndi_source_thread(void *data)
 			//
 			// Update recv_desc.source_to_connect_to.p_ndi_name
 			//
-			recv_desc.source_to_connect_to.p_ndi_name = s->config.ndi_source_name;
+			recv_desc.source_to_connect_to.p_ndi_name = ndi_source_name.c_str();
 			obs_log(LOG_DEBUG,
 				"'%s' ndi_source_thread: reset_ndi_receiver; Setting recv_desc.source_to_connect_to.p_ndi_name='%s'",
 				obs_source_name, //
@@ -1077,6 +1090,16 @@ bool tally_on_program(obs_source_t *source)
 	return (Config::Current())->TallyProgramEnabled && obs_source_active(source);
 }
 
+// Takes ownership of new_name
+static void replace_name(ndi_source_t *s, char **name, char *new_name)
+{
+	pthread_mutex_lock(&s->name_mutex);
+	char *old_name = *name;
+	*name = new_name;
+	pthread_mutex_unlock(&s->name_mutex);
+	bfree(old_name);
+}
+
 void ndi_source_update(void *data, obs_data_t *settings)
 {
 	auto s = (ndi_source_t *)data;
@@ -1102,11 +1125,8 @@ void ndi_source_update(void *data, obs_data_t *settings)
 		obs_data_set_string(settings, "web_control_url", "");
 	}
 
-	if (s->config.ndi_source_name != nullptr) {
-		bfree(s->config.ndi_source_name);
-	}
-
-	s->config.ndi_source_name = bstrdup(new_ndi_source_name);
+	if (ndi_source_name_changed)
+		replace_name(s, &s->config.ndi_source_name, bstrdup(new_ndi_source_name));
 	if (s->ndi_receiver_info)
 		s->ndi_receiver_info->set_ndi_name(s->config.ndi_source_name);
 
@@ -1272,9 +1292,11 @@ void ndi_source_update(void *data, obs_data_t *settings)
 			s->config.ndi_source_name);
 		if (s->running) {
 			//
-			// Thread is running; notify it if it needs to reset the NDI receiver
+			// Thread is running; notify it if it needs to reset the NDI receiver.
+			// Never clear the flag here: the thread may not have handled an earlier request yet.
 			//
-			s->config.reset_ndi_receiver = reset_ndi_receiver;
+			if (reset_ndi_receiver)
+				s->config.reset_ndi_receiver = true;
 		} else {
 			//
 			// Thread is not running; start it if either:
@@ -1349,23 +1371,17 @@ void ndi_source_deactivated(void *data)
 	s->config.tally.on_program = false;
 }
 
-void new_ndi_receiver_name(const char *obs_source_name, char **ndi_receiver_name)
+static void new_ndi_receiver_name(ndi_source_t *s, const char *obs_source_name)
 {
-	if (*ndi_receiver_name) {
-		bfree(*ndi_receiver_name);
-	}
-	*ndi_receiver_name = bstrdup(QT_TO_UTF8(QString("%1 '%2'").arg(PLUGIN_NAME, obs_source_name)));
-#if 0
-	obs_log(LOG_DEBUG, "'%s' new_ndi_receiver_name: ndi_receiver_name='%s'",
-		obs_source_name, *ndi_receiver_name);
-#endif
+	replace_name(s, &s->config.ndi_receiver_name,
+		     bstrdup(QT_TO_UTF8(QString("%1 '%2'").arg(PLUGIN_NAME, obs_source_name))));
 }
 
 void on_ndi_source_renamed(void *data, calldata_t *)
 {
 	auto s = (ndi_source_t *)data;
 	auto obs_source_name = obs_source_get_name(s->obs_source);
-	new_ndi_receiver_name(obs_source_name, &(s->config.ndi_receiver_name));
+	new_ndi_receiver_name(s, obs_source_name);
 	ndi_ptz_source_renamed(s->ptz_dev);
 	s->config.reset_ndi_receiver = true;
 	obs_log(LOG_DEBUG, "'%s' on_ndi_source_renamed: new ndi_receiver_name='%s'", obs_source_name,
@@ -1379,7 +1395,8 @@ void *ndi_source_create(obs_data_t *settings, obs_source_t *obs_source)
 
 	auto s = (ndi_source_t *)bzalloc(sizeof(ndi_source_t));
 	s->obs_source = obs_source;
-	new_ndi_receiver_name(obs_source_name, &(s->config.ndi_receiver_name));
+	pthread_mutex_init(&s->name_mutex, nullptr);
+	new_ndi_receiver_name(s, obs_source_name);
 	s->ptz_dev = ndi_ptz_create(obs_source);
 
 	auto sh = obs_source_get_signal_handler(s->obs_source);
@@ -1428,6 +1445,7 @@ void ndi_source_destroy(void *data)
 		bfree(s->config.ndi_source_name);
 		s->config.ndi_source_name = nullptr;
 	}
+	pthread_mutex_destroy(&s->name_mutex);
 
 	bfree(s);
 
