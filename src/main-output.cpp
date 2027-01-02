@@ -55,6 +55,12 @@ void on_main_output_stopped(void *, calldata_t *)
 	obs_log(LOG_INFO, "NDI Main Output stopped");
 }
 
+// OBS frees the video that an output was created with when its video settings change.
+static void on_main_output_video_reset(void *, calldata_t *)
+{
+	obs_output_set_media(context.output, obs_get_video(), obs_get_audio());
+}
+
 void main_output_stop()
 {
 	obs_log(LOG_DEBUG, "+main_output_stop()");
@@ -142,6 +148,7 @@ void main_output_close()
 		obs_log(LOG_DEBUG, "main_output_close: releasing NDI Main Output '%s'", QT_TO_UTF8(context.ndi_name));
 
 		// Stop handling "remote" start/stop events (ex: from obs-websocket)
+		signal_handler_disconnect(obs_get_signal_handler(), "video_reset", on_main_output_video_reset, nullptr);
 		auto sh = obs_output_get_signal_handler(context.output);
 		signal_handler_disconnect(sh, "start", //
 					  on_main_output_started, nullptr);
@@ -197,6 +204,7 @@ void main_output_init()
 			sh, "start", on_main_output_started, nullptr);
 		signal_handler_connect( //
 			sh, "stop", on_main_output_stopped, nullptr);
+		signal_handler_connect(obs_get_signal_handler(), "video_reset", on_main_output_video_reset, nullptr);
 
 		context.ndi_name = output_name;
 		context.ndi_groups = output_groups;
