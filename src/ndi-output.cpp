@@ -200,7 +200,8 @@ static bool ndi_output_open_sender(ndi_output_t *o)
 		case VIDEO_FORMAT_I444:
 			o->conv_function = convert_i444_to_uyvy;
 			o->frame_fourcc = NDIlib_FourCC_video_type_UYVY;
-			o->conv_linesize = width * 2;
+			// Pixels are converted in pairs: an odd width needs room for one more.
+			o->conv_linesize = ((width + 1) & ~1u) * 2;
 			o->conv_buffer = new uint8_t[(size_t)height * (size_t)o->conv_linesize * 2]();
 			break;
 
