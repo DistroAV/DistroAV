@@ -149,6 +149,24 @@ For example, the `d` of a request that stops the main output:
   (`ndi_groups`), and the plugin saves both. If the output is running, its NDI sender
   is restarted with them. Characters the plugin does not allow in a name are
   replaced, so read the name back with `GetOutputSettings`.
+- Send one `SetOutputSettings` at a time for an output, and wait for its answer.
+  OBS does not protect an output's settings from two changes at once.
+
+`StartOutput` and `SetOutputSettings` report success even when the plugin refuses a
+start or finds a problem. The reason is in the OBS log, and in the output's last error
+for plugins and scripts (`obs_output_get_last_error()`). These start with a
+code (an unsupported color format has its code, `ERR-410`, only in the log):
+
+| Code | Meaning |
+|---|---|
+| `WARN-413` | There is no video or audio to send. |
+| `WARN-415` | OBS refused to begin the capture. |
+| `WARN-416` | The NDI sender could not be created. |
+| `WARN-433` | Overlapping start: the output is already started or starting. |
+| `WARN-434` | The output was stopped, or its new NDI sender could not be created, while it was starting. It is off. |
+| `WARN-435` | Two settings changes overlapped. Both were handled, one after the other: read the settings back. |
+
+The last error is cleared by the next start or the next change of NDI sender.
 
 ## NDI sources and filters
 

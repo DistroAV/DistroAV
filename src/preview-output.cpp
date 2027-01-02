@@ -70,6 +70,11 @@ void preview_output_stop()
 			QT_TO_UTF8(context.ndi_name));
 		obs_output_stop(context.output);
 
+		// OBS ends the capture on another thread, which uses the video and audio queues
+		// until the output is no longer active: they must not be closed before then.
+		while (obs_output_active(context.output))
+			os_sleep_ms(1);
+
 		video_output_stop(context.video_queue);
 
 		obs_remove_main_render_callback(render_preview_source, &context);
