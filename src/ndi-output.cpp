@@ -208,6 +208,7 @@ static bool ndi_output_open_sender(ndi_output_t *o)
 			name);
 		obs_output_set_last_error(o->output,
 					  "WARN-413 - NDI Output could not start. No Audio/Video data available.");
+		obs_log(LOG_DEBUG, "'%s'('%s') ndi_output_open_sender: no video nor audio available", name, groups);
 		return false;
 	}
 
@@ -277,6 +278,7 @@ static bool ndi_output_open_sender(ndi_output_t *o)
 	if (!o->ndi_sender) {
 		obs_log(LOG_WARNING, "WARN-416 - NDI Sender initialisation failed. '%s'", name);
 		obs_output_set_last_error(o->output, "WARN-416 - NDI Sender initialisation failed.");
+		obs_log(LOG_DEBUG, "'%s' ndi_output_open_sender: ndi sender init failed", name);
 		return false;
 	}
 
@@ -303,12 +305,14 @@ bool ndi_output_start(void *data)
 			o->ndi_name);
 		obs_output_set_last_error(o->output,
 					  "WARN-433 - Start refused: the NDI Output is already started or starting.");
+		obs_log(LOG_DEBUG, "-ndi_output_start(name='%s', groups='%s', ...)", o->ndi_name, o->ndi_groups);
 		unlock_sender(o);
 		return false;
 	}
 	o->starting = ndi_output_open_sender(o);
 	if (!o->starting) {
 		ndi_output_close_sender(o);
+		obs_log(LOG_DEBUG, "-ndi_output_start(name='%s', groups='%s', ...)", o->ndi_name, o->ndi_groups);
 		unlock_sender(o);
 		return false;
 	}
@@ -324,6 +328,7 @@ bool ndi_output_start(void *data)
 	o->started = started;
 	if (started) {
 		obs_log(LOG_INFO, "NDI Output started successfully. '%s'", o->ndi_name);
+		obs_log(LOG_DEBUG, "'%s' ndi_output_start: ndi output started", o->ndi_name);
 	} else if (capturing) {
 		obs_log(LOG_WARNING, "WARN-434 - NDI Output was stopped, or lost its NDI sender, while starting. '%s'",
 			o->ndi_name);
@@ -332,6 +337,7 @@ bool ndi_output_start(void *data)
 	} else {
 		obs_log(LOG_WARNING, "WARN-415 - NDI Sender data capture failed. '%s'", o->ndi_name);
 		obs_output_set_last_error(o->output, "WARN-415 - NDI Sender data capture failed.");
+		obs_log(LOG_DEBUG, "'%s' ndi_output_start: data capture start failed", o->ndi_name);
 	}
 	if (!started)
 		ndi_output_close_sender(o);
@@ -376,8 +382,10 @@ void ndi_output_update(void *data, obs_data_t *settings)
 	// thread, and refuses to start the output again until that is done.
 	bool replace_sender = o->ndi_sender && (name != o->ndi_name || groups != o->ndi_groups ||
 						o->uses_video != uses_video || o->uses_audio != uses_audio);
-	if (replace_sender)
+	if (replace_sender) {
+		obs_log(LOG_DEBUG, "ndi_output_update: settings changed, replacing the NDI sender to apply changes");
 		ndi_output_close_sender(o);
+	}
 
 	bfree(o->ndi_name);
 	bfree(o->ndi_groups);
@@ -428,10 +436,13 @@ void ndi_output_update(void *data, obs_data_t *settings)
 void ndi_output_stop(void *data, uint64_t)
 {
 	auto o = (ndi_output_t *)data;
-	obs_log(LOG_DEBUG, "+ndi_output_stop()");
 
 	// The sender goes first, so that a start made while OBS ends the capture never finds it.
 	lock_sender(o);
+	// Own copies for the last log: an update can free these once the sender is unlocked.
+	const std::string name = o->ndi_name;
+	const std::string groups = o->ndi_groups;
+	obs_log(LOG_DEBUG, "+ndi_output_stop(name='%s', groups='%s', ...)", name.c_str(), groups.c_str());
 	bool was_started = o->started;
 	o->started = false;
 	ndi_output_close_sender(o);
@@ -443,7 +454,7 @@ void ndi_output_stop(void *data, uint64_t)
 	if (was_started)
 		obs_output_end_data_capture(o->output);
 
-	obs_log(LOG_DEBUG, "-ndi_output_stop()");
+	obs_log(LOG_DEBUG, "-ndi_output_stop(name='%s', groups='%s', ...)", name.c_str(), groups.c_str());
 }
 
 void ndi_output_destroy(void *data)
