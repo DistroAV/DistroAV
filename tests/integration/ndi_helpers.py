@@ -318,6 +318,11 @@ class TestReceiver:
         self._capture()
         return tuple(self._video.get_resolution())
 
+    def frame_rate(self):
+        """The rate the sender gives for its frames, as a Fraction"""
+        self._capture()
+        return self._video.get_frame_rate()
+
     def wait_for_color(self, predicate, timeout: float = 15):
         """Poll the picture until predicate((r, g, b)) holds"""
         deadline = time.time() + timeout
